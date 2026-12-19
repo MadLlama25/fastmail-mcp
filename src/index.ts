@@ -2155,7 +2155,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         if (!davClient) {
           throw new McpError(ErrorCode.InvalidRequest, 'CalDAV not configured. Set FASTMAIL_CALDAV_USERNAME and FASTMAIL_CALDAV_PASSWORD.');
         }
-        await davClient.deleteCalendarEvent(eventId, coerceBool(confirmRecurring) ?? false);
+        await davClient.deleteCalendarEvent(eventId, coerceStrictBool(confirmRecurring, 'confirmRecurring') ?? false);
         return { content: [{ type: 'text', text: `Calendar event deleted. Event ID: ${eventId}` }] };
       }
 
