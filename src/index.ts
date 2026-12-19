@@ -1030,13 +1030,17 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: 'delete_calendar_event',
-        description: 'Delete a calendar event by ID',
+        description: 'Delete a calendar event by UID or exact object URL. Ambiguous UIDs that exist in multiple calendars are rejected — pass the exact event URL to choose one. Deleting a recurring event removes the entire series and requires confirmRecurring: true.',
         inputSchema: {
           type: 'object',
           properties: {
             eventId: {
               type: 'string',
-              description: 'ID of the event to delete',
+              description: 'UID of the event, or its exact calendar object URL when the UID is ambiguous',
+            },
+            confirmRecurring: {
+              type: 'boolean',
+              description: 'Required to delete a recurring event; acknowledges that the entire series will be removed',
             },
           },
           required: ['eventId'],
@@ -1310,7 +1314,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             excludeMailboxIds: {
               type: 'array',
               items: { type: 'string' },
-              description: 'Exclude emails that are members of ANY of these mailbox IDs (maps to JMAP inMailboxOtherThan). Useful for queries like "in a parent label but not its archive sub-folder". Combines cleanly with mailboxId / requiredMailboxIds.',
+              description: 'Exclude emails that are members of ANY of these mailbox IDs (a negated JMAP mailbox filter, so an email also present in an excluded mailbox is dropped). Useful for queries like "in a parent label but not its archive sub-folder". Combines cleanly with mailboxId / requiredMailboxIds.',
             },
             after: {
               type: 'string',
@@ -1378,7 +1382,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             excludeMailboxIds: {
               type: 'array',
               items: { type: 'string' },
-              description: 'Exclude emails that are members of ANY of these mailbox IDs (maps to JMAP inMailboxOtherThan). Useful for queries like "in a parent label but not its archive sub-folder". Combines cleanly with mailboxId / requiredMailboxIds.',
+              description: 'Exclude emails that are members of ANY of these mailbox IDs (a negated JMAP mailbox filter, so an email also present in an excluded mailbox is dropped). Useful for queries like "in a parent label but not its archive sub-folder". Combines cleanly with mailboxId / requiredMailboxIds.',
             },
             after: {
               type: 'string',
@@ -2143,7 +2147,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case 'delete_calendar_event': {
-        const { eventId } = args as any;
+        const { eventId, confirmRecurring } = args as any;
         if (!eventId) {
           throw new McpError(ErrorCode.InvalidParams, 'eventId is required');
         }
@@ -2151,7 +2155,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         if (!davClient) {
           throw new McpError(ErrorCode.InvalidRequest, 'CalDAV not configured. Set FASTMAIL_CALDAV_USERNAME and FASTMAIL_CALDAV_PASSWORD.');
         }
-        await davClient.deleteCalendarEvent(eventId);
+        await davClient.deleteCalendarEvent(eventId, coerceBool(confirmRecurring) ?? false);
         return { content: [{ type: 'text', text: `Calendar event deleted. Event ID: ${eventId}` }] };
       }
 
