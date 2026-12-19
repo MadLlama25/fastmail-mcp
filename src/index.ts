@@ -16,6 +16,7 @@ import { validateHttpsUrl } from './url-validation.js';
 import { autoSignatureEnabled } from './signature.js';
 import { coerceRecipients, coerceStringArray, coerceStrictBool, redactBearerTokens, registerSecret } from './coerce.js';
 import { resolveReplyRecipients, shouldSendReply } from './reply.js';
+import { formatPostSendCleanupWarning } from './error-format.js';
 import { pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
 
@@ -2825,7 +2826,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       // The message was already accepted for delivery. Surface this as a
       // tool-result warning (not a generic failure, which invites a resend).
       return {
-        content: [{ type: 'text', text: `WARNING: ${error.message}` }],
+        content: [{ type: 'text', text: formatPostSendCleanupWarning(error.message) }],
         isError: true,
       };
     }

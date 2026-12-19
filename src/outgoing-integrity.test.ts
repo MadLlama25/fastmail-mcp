@@ -2,6 +2,8 @@ import { describe, it, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { JmapClient } from './jmap-client.js';
 import { FastmailAuth } from './auth.js';
+import { formatPostSendCleanupWarning } from './error-format.js';
+import { registerSecret } from './coerce.js';
 
 const ACCOUNT_ID = 'acct-123';
 const IDENTITY = { id: 'id-1', name: 'Test User', email: 'me@example.com' };
@@ -139,6 +141,19 @@ describe('post-send cleanup verification', () => {
     assert.deepEqual(patch.mailboxIds, { 'mb-sent': true });
     assert.equal(patch['keywords/$draft'], null);
     assert.equal(patch['keywords/$seen'], true);
+  });
+});
+
+describe('post-send cleanup warning redaction', () => {
+  it('redacts credentials before returning the cleanup warning to the MCP client', () => {
+    registerSecret('plain-audit-secret');
+    const out = formatPostSendCleanupWarning(
+      'Email was sent (submission ID: sub-1), but post-send cleanup failed: Authorization: Bearer synthetic-token and plain-audit-secret',
+    );
+    assert.match(out, /^WARNING: /);
+    assert.doesNotMatch(out, /synthetic-token/);
+    assert.doesNotMatch(out, /plain-audit-secret/);
+    assert.match(out, /Bearer \[REDACTED\]/);
   });
 });
 
