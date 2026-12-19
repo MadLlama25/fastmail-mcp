@@ -335,7 +335,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: 'send_email',
-        description: 'Send an email. An owned, active Masked Email from address without a matching sending identity creates a persistent sending identity before submission.',
+        description: 'Send an email. An owned, active Masked Email from address without a matching sending identity creates a persistent sending identity before submission. When automatic signatures are enabled (FASTMAIL_AUTO_SIGNATURE), the sending identity\'s configured signature is appended to the message body — do not add a duplicate sign-off.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -412,7 +412,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: 'reply_email',
-        description: 'Reply to an existing email with proper threading headers (In-Reply-To, References). Automatically fetches the original email to build the reply chain. By default sends immediately; set send=false to save as a draft instead. Sending from an owned, active Masked Email may create a persistent sending identity; saving a draft does not.',
+        description: 'Reply to an existing email with proper threading headers (In-Reply-To, References). Automatically fetches the original email to build the reply chain. By default sends immediately; set send=false to save as a draft instead. Sending from an owned, active Masked Email may create a persistent sending identity; saving a draft does not. When automatic signatures are enabled (FASTMAIL_AUTO_SIGNATURE), the sending identity\'s configured signature is appended to the reply body — do not add a duplicate sign-off.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -477,7 +477,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: 'create_draft',
-        description: 'Create an email draft without sending it. Supports threading headers for replies. IMPORTANT: each call creates a new draft — do not call twice for the same message.',
+        description: 'Create an email draft without sending it. Supports threading headers for replies. IMPORTANT: each call creates a new draft — do not call twice for the same message. When automatic signatures are enabled (FASTMAIL_AUTO_SIGNATURE), the sending identity\'s configured signature is appended to the draft body — do not add a duplicate sign-off.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -551,7 +551,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: 'edit_draft',
-        description: 'Edit an existing draft email by saving a replacement before deleting the original. Only fields you provide will be changed; others are preserved. Concurrent changes can leave both drafts. If cleanup fails, the error includes the saved replacement ID: inspect both drafts instead of automatically repeating the edit.',
+        description: 'Edit an existing draft email by saving a replacement before deleting the original. Only fields you provide will be changed; others are preserved. Concurrent changes can leave both drafts. If cleanup fails, the error includes the saved replacement ID: inspect both drafts instead of automatically repeating the edit. When automatic signatures are enabled (FASTMAIL_AUTO_SIGNATURE), the sending identity\'s configured signature is appended only to draft body parts you replace — do not add a duplicate sign-off.',
         inputSchema: {
           type: 'object',
           properties: {
