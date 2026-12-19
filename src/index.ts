@@ -14,8 +14,10 @@ import { CalDAVCalendarClient } from './caldav-client.js';
 import { WebDAVFilesClient, filesAvailabilitySection } from './webdav-files-client.js';
 import { validateHttpsUrl } from './url-validation.js';
 import { coerceRecipients, coerceStringArray, coerceBool, redactBearerTokens, registerSecret } from './coerce.js';
+import { pathToFileURL } from 'node:url';
+import { realpathSync } from 'node:fs';
 
-const server = new Server(
+export const server = new Server(
   {
     name: 'fastmail-mcp',
     version: '1.13.4',
@@ -333,7 +335,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: 'send_email',
-        description: 'Send an email',
+        description: 'Send an email. An owned, active Masked Email from address without a matching sending identity creates a persistent sending identity before submission.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -356,7 +358,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             },
             from: {
               type: 'string',
-              description: 'Sender email address (optional, defaults to account primary email)',
+              description: 'Verified identity or owned, active Masked Email address (optional, defaults to account primary email)',
             },
             mailboxId: {
               type: 'string',
@@ -410,7 +412,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: 'reply_email',
-        description: 'Reply to an existing email with proper threading headers (In-Reply-To, References). Automatically fetches the original email to build the reply chain. By default sends immediately; set send=false to save as a draft instead.',
+        description: 'Reply to an existing email with proper threading headers (In-Reply-To, References). Automatically fetches the original email to build the reply chain. By default sends immediately; set send=false to save as a draft instead. Sending from an owned, active Masked Email may create a persistent sending identity; saving a draft does not.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -435,7 +437,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             },
             from: {
               type: 'string',
-              description: 'Sender email address (optional, defaults to account primary email)',
+              description: 'Verified identity or owned, active Masked Email address (optional, defaults to account primary email)',
             },
             textBody: {
               type: 'string',
@@ -496,7 +498,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             },
             from: {
               type: 'string',
-              description: 'Sender email address (optional, defaults to account primary email)',
+              description: 'Verified identity or owned, active Masked Email address (optional, defaults to account primary email)',
             },
             mailboxId: {
               type: 'string',
@@ -549,7 +551,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: 'edit_draft',
-        description: 'Edit an existing draft email. Since JMAP emails are immutable, this atomically destroys the old draft and creates a new one with the updated fields. Only fields you provide will be changed; others are preserved from the original draft.',
+        description: 'Edit an existing draft email by saving a replacement before deleting the original. Only fields you provide will be changed; others are preserved. Concurrent changes can leave both drafts. If cleanup fails, the error includes the saved replacement ID: inspect both drafts instead of automatically repeating the edit.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -574,7 +576,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             },
             from: {
               type: 'string',
-              description: 'Updated sender email address (optional)',
+              description: 'Updated verified identity or owned, active Masked Email address (optional)',
             },
             subject: {
               type: 'string',
@@ -614,7 +616,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: 'send_draft',
-        description: 'Send an existing draft email. The draft must have recipients (to/cc/bcc) and a from address. After sending, the email is moved to the Sent folder and the draft keyword is removed.',
+        description: 'Send an existing draft email. The draft must have recipients (to/cc/bcc) and a from address. An owned, active Masked Email from address without a matching sending identity creates a persistent sending identity before submission. After sending, the email is moved to the Sent folder and the draft keyword is removed.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -928,6 +930,15 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
               type: 'string',
               description: 'Event location (optional)',
             },
+            transparency: {
+              type: 'string',
+              enum: ['OPAQUE', 'TRANSPARENT'],
+              description: 'Busy-time transparency (TRANSP, optional). OPAQUE blocks free/busy time, TRANSPARENT does not. Omitted means server default (OPAQUE).',
+            },
+            timeZone: {
+              type: 'string',
+              description: 'IANA time zone for start/end (optional, e.g. Europe/London). start/end must then be local times without Z/offset (e.g. 2026-04-07T09:00:00); the event stays at that wall-clock time across DST. Ignored for date-only events.',
+            },
             participants: {
               type: 'array',
               items: {
@@ -974,6 +985,15 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
               type: 'string',
               description: 'New event location',
             },
+            transparency: {
+              type: 'string',
+              enum: ['OPAQUE', 'TRANSPARENT'],
+              description: 'New busy-time transparency (TRANSP). OPAQUE blocks free/busy time, TRANSPARENT does not.',
+            },
+            timeZone: {
+              type: 'string',
+              description: 'IANA time zone (e.g. Europe/London) for the start/end given in this call; requires start and/or end as local times without Z/offset. Does not re-tag times you do not pass.',
+            },
             participants: {
               type: 'array',
               items: {
@@ -988,8 +1008,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             },
             clearFields: {
               type: 'array',
-              items: { type: 'string', enum: ['description', 'location'] },
-              description: 'Property names to delete from the event. Allowed: description, location. Cannot also pass the same field as a value.',
+              items: { type: 'string', enum: ['description', 'location', 'transparency'] },
+              description: 'Property names to delete from the event. Allowed: description, location, transparency. Cannot also pass the same field as a value.',
             },
             confirmRecurring: {
               type: 'boolean',
@@ -2076,7 +2096,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case 'create_calendar_event': {
-        const { calendarId, title, description, start, end, location, participants } = args as any;
+        const { calendarId, title, description, start, end, location, transparency, timeZone, participants } = args as any;
         if (!calendarId || !title || !start || !end) {
           throw new McpError(ErrorCode.InvalidParams, 'calendarId, title, start, and end are required');
         }
@@ -2085,19 +2105,19 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           throw new McpError(ErrorCode.InvalidRequest, 'CalDAV not configured. Set FASTMAIL_CALDAV_USERNAME and FASTMAIL_CALDAV_PASSWORD.');
         }
         const eventId = await davClient.createCalendarEvent({
-          calendarId, title, description, start, end, location, participants,
+          calendarId, title, description, start, end, location, transparency, timeZone, participants,
         });
         return { content: [{ type: 'text', text: `Calendar event created. Event ID: ${eventId}` }] };
       }
 
       case 'update_calendar_event': {
-        const { eventId, title, description, start, end, location, participants, clearFields, confirmRecurring } = args as any;
+        const { eventId, title, description, start, end, location, transparency, timeZone, participants, clearFields, confirmRecurring } = args as any;
         if (!eventId) {
           throw new McpError(ErrorCode.InvalidParams, 'eventId is required');
         }
         const hasClearFields = Array.isArray(clearFields) && clearFields.length > 0;
-        if (title === undefined && description === undefined && start === undefined && end === undefined && location === undefined && participants === undefined && !hasClearFields) {
-          throw new McpError(ErrorCode.InvalidParams, 'At least one field to update must be provided (title, description, start, end, location, participants, or clearFields)');
+        if (title === undefined && description === undefined && start === undefined && end === undefined && location === undefined && transparency === undefined && participants === undefined && !hasClearFields) {
+          throw new McpError(ErrorCode.InvalidParams, 'At least one field to update must be provided (title, description, start, end, location, transparency, participants, or clearFields)');
         }
         const davClient = initializeCalDAVClient();
         if (!davClient) {
@@ -2107,7 +2127,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         // would otherwise read as truthy and authorize destructive pruning of
         // recurrence exceptions the caller explicitly declined to remove.
         const fields = {
-          title, description, start, end, location, participants, clearFields,
+          title, description, start, end, location, transparency, timeZone, participants, clearFields,
           confirmRecurring: coerceBool(confirmRecurring) ?? false,
         };
         await davClient.updateCalendarEvent(eventId, fields);
@@ -2792,8 +2812,10 @@ async function runServer() {
   console.error('Fastmail MCP server running on stdio');
 }
 
-runServer().catch(() => {
-  // Avoid logging raw error objects to prevent accidental PII leakage
-  console.error('Fastmail MCP server failed to start');
-  process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  runServer().catch(() => {
+    // Avoid logging raw error objects to prevent accidental PII leakage
+    console.error('Fastmail MCP server failed to start');
+    process.exit(1);
+  });
+}

@@ -165,7 +165,7 @@ You can install this server as a Desktop Extension for Claude Desktop using the 
   - Parameters: `originalEmailId` (required), `to` (optional array, defaults to original sender), `cc` (optional array), `bcc` (optional array), `from` (optional), `textBody` (optional), `htmlBody` (optional), `send` (optional boolean, default: true), `replyTo` (optional array), `attachments` (optional array — see [Email attachments on send](#email-attachments-on-send))
 - **create_draft**: Create an email draft (at least one of to/subject/body/attachments required; supports threading headers for reply drafts)
   - Parameters: `to` (optional array), `cc` (optional array), `bcc` (optional array), `from` (optional), `mailboxId` (optional), `subject` (optional), `textBody` (optional), `htmlBody` (optional), `replyTo` (optional array), `inReplyTo` (optional array), `references` (optional array), `attachments` (optional array — see [Email attachments on send](#email-attachments-on-send))
-- **edit_draft**: Edit an existing draft in place — only provided fields change; existing attachments are preserved
+- **edit_draft**: Save an updated replacement before deleting the original draft — only provided fields change; existing attachments are preserved. Returns the replacement's new email ID. State checks reject concurrent changes; if saving succeeds but cleanup fails, the error includes the replacement ID. Inspect both drafts rather than automatically repeating the edit.
   - Parameters: `emailId` (required), `to`, `cc`, `bcc`, `from`, `subject`, `textBody`, `htmlBody`, `replyTo`, `attachments` (all optional)
 - **send_draft**: Send an existing draft
   - Parameters: `emailId` (required)
@@ -256,10 +256,10 @@ You can install this server as a Desktop Extension for Claude Desktop using the 
   - Parameters: `calendarId` (optional), `startDate` (optional, ISO 8601), `endDate` (optional, ISO 8601), `limit` (default: 50, max: 500)
 - **get_calendar_event**: Get a specific calendar event by ID. Returns organizer and participants when available.
   - Parameters: `eventId` (required)
-- **create_calendar_event**: Create a new calendar event. Supports date-only (e.g. `2026-04-01`) for all-day events. DTEND is exclusive per RFC 5545 — a one-day event on April 1 needs `end: "2026-04-02"`.
-  - Parameters: `calendarId` (required), `title` (required), `description` (optional), `start` (required, ISO 8601 or date-only), `end` (required, ISO 8601 or date-only), `location` (optional), `participants` (optional array of `{email, name?}`)
-- **update_calendar_event**: Patch an existing calendar event. Preserves all existing data (attendees, reminders, recurrence rules, etc.) not being changed. Omit a field to leave it unchanged; passing an empty or whitespace-only string for `title`, `description`, or `location` is rejected (it won't silently blank the property). To delete `description` or `location`, list them in `clearFields`. Floating times (no Z/offset) preserve the original timezone. WARNING: providing `participants` replaces ALL existing attendee data; `participants: []` removes all attendees (and the now-orphaned ORGANIZER).
-  - Parameters: `eventId` (required), `title`, `description`, `start`, `end`, `location`, `participants` (array of `{email, name?}`), `clearFields` (array of `"description"`/`"location"` to delete), `confirmRecurring` (boolean)
+- **create_calendar_event**: Create a new calendar event. Supports date-only (e.g. `2026-04-01`) for all-day events. DTEND is exclusive per RFC 5545 — a one-day event on April 1 needs `end: "2026-04-02"`. Optional `transparency` (`OPAQUE`/`TRANSPARENT`) sets the iCal TRANSP free/busy flag.
+  - Parameters: `calendarId` (required), `title` (required), `description` (optional), `start` (required, ISO 8601 or date-only), `end` (required, ISO 8601 or date-only), `location` (optional), `transparency` (optional, `OPAQUE`/`TRANSPARENT`), `timeZone` (optional IANA name, e.g. `Europe/London`; tags local `start`/`end` with that TZID so the event keeps its wall-clock time across DST), `participants` (optional array of `{email, name?}`)
+- **update_calendar_event**: Patch an existing calendar event. Preserves all existing data (attendees, reminders, recurrence rules, etc.) not being changed. Omit a field to leave it unchanged; passing an empty or whitespace-only string for `title`, `description`, or `location` is rejected (it won't silently blank the property). To delete `description`, `location`, or `transparency`, list them in `clearFields`. Floating times (no Z/offset) preserve the original timezone. WARNING: providing `participants` replaces ALL existing attendee data; `participants: []` removes all attendees (and the now-orphaned ORGANIZER).
+  - Parameters: `eventId` (required), `title`, `description`, `start`, `end`, `location`, `transparency` (`OPAQUE`/`TRANSPARENT`), `timeZone` (IANA name; applies to `start`/`end` passed in the same call), `participants` (array of `{email, name?}`), `clearFields` (array of `"description"`/`"location"`/`"transparency"` to delete), `confirmRecurring` (boolean)
 - **delete_calendar_event**: Delete a calendar event
   - Parameters: `eventId` (required)
 
@@ -329,6 +329,30 @@ export FASTMAIL_WEBDAV_PASSWORD="app-password-with-files-scope"
 ```
 
 The URL must be HTTPS. Note: Fastmail Files ignores the WebDAV `If-None-Match` precondition, so the tool performs an explicit existence check before non-overwrite uploads.
+
+### Masked email authoring and sending
+
+Draft authoring and sending accept an explicit `from` address that matches a
+sending identity (including wildcard identities), or an owned Fastmail Masked
+Email address in the `enabled` or `disabled` state. Mask ownership is verified
+with [Fastmail's Masked Email API](https://www.fastmail.com/dev/#masked-email-api)
+on the mail account; received-message headers alone are not proof of ownership.
+If this API is unavailable or ownership cannot be verified, the operation fails
+before writing mail. Ordinary sending identities do not require this capability.
+
+`create_draft`, `edit_draft`, and `reply_email` with `send=false` do not create
+sending identities. Editing a reply draft preserves its `In-Reply-To` and
+`References` headers, including when the subject changes.
+
+On an explicit send (`send_email`, `send_draft`, or `reply_email` with `send=true`,
+which is the default), an owned mask without a matching identity first gets a
+persistent sending identity through standard JMAP `Identity/set`. This identity
+uses the masked address and an empty display name; it does not copy the primary
+identity's name, reply-to address, Bcc, or signatures. Later sends reuse it through
+`Identity/get`. The server must permit identity creation: a denial or missing
+returned identity ID stops before mail creation or submission. If a later send
+step fails, the newly created identity may remain for reuse. No mask is created,
+enabled, disabled, or deleted by these tools.
 
 ### Email attachments on send
 
