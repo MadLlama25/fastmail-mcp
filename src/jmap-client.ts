@@ -75,6 +75,22 @@ export interface EmailQueryFilters {
  * Exported (rather than file-private) so the test suite can verify the filter
  * shape directly without round-tripping through a mocked makeRequest.
  */
+/**
+ * Exact "not a member of any of these mailboxes" condition.
+ *
+ * RFC 8621 inMailboxOtherThan only matches messages that are in the listed
+ * mailbox(es) exclusively, so an email in Inbox + Archive still matches a
+ * filter that excludes Archive. A negated OR of inMailbox conditions means
+ * what callers expect: any membership in an excluded mailbox drops the row.
+ */
+export function notInAnyMailbox(ids: string[]): any {
+  const mailboxConditions = [...new Set(ids)].map(id => ({ inMailbox: id }));
+  return {
+    operator: 'NOT',
+    conditions: [mailboxConditions.length === 1 ? mailboxConditions[0] : { operator: 'OR', conditions: mailboxConditions }],
+  };
+}
+
 export function buildEmailQueryFilter(filters: EmailQueryFilters): any {
   // Base FilterCondition: fields that always coexist cleanly on a single condition.
   const base: any = {};
@@ -85,9 +101,6 @@ export function buildEmailQueryFilter(filters: EmailQueryFilters): any {
   if (filters.hasAttachment !== undefined) base.hasAttachment = filters.hasAttachment;
   if (filters.after) base.after = filters.after;
   if (filters.before) base.before = filters.before;
-  if (filters.excludeMailboxIds && filters.excludeMailboxIds.length > 0) {
-    base.inMailboxOtherThan = filters.excludeMailboxIds;
-  }
 
   // Combine mailboxId + requiredMailboxIds, de-dup, preserve insertion order.
   const seenIds = new Set<string>();
@@ -129,6 +142,10 @@ export function buildEmailQueryFilter(filters: EmailQueryFilters): any {
   if (splitKeywords) {
     conditions.push(filters.isUnread ? { notKeyword: '$seen' } : { hasKeyword: '$seen' });
     conditions.push(filters.isPinned ? { hasKeyword: '$flagged' } : { notKeyword: '$flagged' });
+  }
+
+  if (filters.excludeMailboxIds && filters.excludeMailboxIds.length > 0) {
+    conditions.push(notInAnyMailbox(filters.excludeMailboxIds));
   }
 
   if (conditions.length === 0) return {};
@@ -1302,7 +1319,7 @@ export class JmapClient {
       const excludedIds = mailboxes
         .filter(mb => mb.role === 'trash' || mb.role === 'junk' || mb.role === 'spam')
         .map(mb => mb.id);
-      filter = excludedIds.length > 0 ? { inMailboxOtherThan: excludedIds } : {};
+      filter = excludedIds.length > 0 ? notInAnyMailbox(excludedIds) : {};
     }
 
     const request: JmapRequest = {

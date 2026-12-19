@@ -1167,19 +1167,33 @@ export class CalDAVCalendarClient {
       this.calendars = await client.fetchCalendars();
     }
 
+    const uidMatches: Array<{ obj: DAVCalendarObject; cal: any }> = [];
     for (const cal of this.calendars) {
       const objects = await client.fetchCalendarObjects({ calendar: cal });
       for (const obj of objects) {
         const vevent = extractVEvent(obj.data || '');
         if (!vevent) continue;
         const uid = parseICalValue(vevent, 'UID');
-        if (uid === eventId || obj.url === eventId) {
+        // An exact object URL is unambiguous; prefer it over UID lookup.
+        if (obj.url === eventId) {
           return obj;
+        }
+        if (uid === eventId) {
+          uidMatches.push({ obj, cal });
         }
       }
     }
 
-    return null;
+    if (uidMatches.length === 0) return null;
+    if (uidMatches.length === 1) return uidMatches[0].obj;
+
+    const candidates = uidMatches
+      .map(m => `${m.obj.url} in "${m.cal.displayName || 'Unnamed'}"`)
+      .join('; ');
+    throw new Error(
+      `Event ID '${eventId}' is ambiguous: it matches ${uidMatches.length} calendar events (${candidates}). ` +
+      `Pass the exact event URL as eventId to choose one.`
+    );
   }
 
   async getCalendarEventById(eventId: string): Promise<CalendarEvent> {
@@ -1568,11 +1582,20 @@ export class CalDAVCalendarClient {
     return existingUid;
   }
 
-  async deleteCalendarEvent(eventId: string): Promise<void> {
+  async deleteCalendarEvent(eventId: string, confirmRecurring: boolean = false): Promise<void> {
     const client = await this.getClient();
     const obj = await this.findCalendarObjectByUID(eventId);
     if (!obj) {
       throw new Error(`Calendar event not found: ${eventId}`);
+    }
+
+    const vevent = extractVEvent(obj.data || '');
+    const isRecurring = !!vevent && /^RRULE[;:]/m.test(vevent);
+    if (isRecurring && !confirmRecurring) {
+      throw new Error(
+        `Event '${eventId}' is a recurring event; deleting it removes the entire series. ` +
+        `Pass confirmRecurring: true to confirm.`
+      );
     }
 
     const deleteResp = await client.deleteCalendarObject({ calendarObject: obj });

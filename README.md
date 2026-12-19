@@ -260,12 +260,12 @@ You can install this server as a Desktop Extension for Claude Desktop using the 
   - Parameters: `calendarId` (required), `title` (required), `description` (optional), `start` (required, ISO 8601 or date-only), `end` (required, ISO 8601 or date-only), `location` (optional), `transparency` (optional, `OPAQUE`/`TRANSPARENT`), `timeZone` (optional IANA name, e.g. `Europe/London`; tags local `start`/`end` with that TZID so the event keeps its wall-clock time across DST), `participants` (optional array of `{email, name?}`)
 - **update_calendar_event**: Patch an existing calendar event. Preserves all existing data (attendees, reminders, recurrence rules, etc.) not being changed. Omit a field to leave it unchanged; passing an empty or whitespace-only string for `title`, `description`, or `location` is rejected (it won't silently blank the property). To delete `description`, `location`, or `transparency`, list them in `clearFields`. Floating times (no Z/offset) preserve the original timezone. WARNING: providing `participants` replaces ALL existing attendee data; `participants: []` removes all attendees (and the now-orphaned ORGANIZER).
   - Parameters: `eventId` (required), `title`, `description`, `start`, `end`, `location`, `transparency` (`OPAQUE`/`TRANSPARENT`), `timeZone` (IANA name; applies to `start`/`end` passed in the same call), `participants` (array of `{email, name?}`), `clearFields` (array of `"description"`/`"location"`/`"transparency"` to delete), `confirmRecurring` (boolean)
-- **delete_calendar_event**: Delete a calendar event
+- **delete_calendar_event**: Delete a calendar event by UID or exact object URL. If a UID matches events in multiple calendars the call is rejected as ambiguous; pass the exact URL to pick one. Deleting a recurring event removes the entire series and requires `confirmRecurring: true`.
   - Parameters: `eventId` (required)
 
 #### Calendar known limitations
 
-- **Recurring events**: Only "all events" modification is supported (master VEVENT). "This event only" or "this and future events" are not supported. Changing start/end on recurring events with exception overrides requires `confirmRecurring: true` — orphaned exceptions are pruned to prevent server errors.
+- **Recurring events**: Only "all events" modification is supported (master VEVENT). "This event only" or "this and future events" are not supported. Changing start/end on recurring events with exception overrides requires `confirmRecurring: true` — orphaned exceptions are pruned to prevent server errors. Deleting a recurring event also requires `confirmRecurring: true` because it removes the entire series.
 - **Attendee parameters**: RSVP, ROLE, CUTYPE and other attendee parameters are parsed on read but not settable on create/update — only `email` and `name` are accepted.
 
 ### Identity & Testing Tools

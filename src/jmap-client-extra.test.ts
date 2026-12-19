@@ -135,7 +135,10 @@ describe('getRecentEmails', () => {
     await client.getRecentEmails(10);
 
     const filter = makeReq.mock.calls[0].arguments[0].methodCalls[0][1].filter;
-    assert.deepEqual(filter, { inMailboxOtherThan: ['mb-trash', 'mb-junk'] });
+    assert.deepEqual(filter, {
+      operator: 'NOT',
+      conditions: [{ operator: 'OR', conditions: [{ inMailbox: 'mb-trash' }, { inMailbox: 'mb-junk' }] }],
+    });
   });
 
   it('uses an unfiltered query when no Trash/Spam mailboxes exist', async () => {
@@ -855,30 +858,39 @@ describe('buildEmailQueryFilter', () => {
     assert.deepEqual(filter.conditions[1], { inMailbox: 'mb-2' });
   });
 
-  it('emits inMailboxOtherThan on a single-condition filter', () => {
+  it('builds a negated mailbox filter so messages also in an excluded mailbox are dropped', () => {
     const filter = buildEmailQueryFilter({
       mailboxId: 'mb-parent',
       excludeMailboxIds: ['mb-archive'],
     });
     assert.deepEqual(filter, {
-      inMailbox: 'mb-parent',
-      inMailboxOtherThan: ['mb-archive'],
+      operator: 'AND',
+      conditions: [
+        { inMailbox: 'mb-parent' },
+        { operator: 'NOT', conditions: [{ inMailbox: 'mb-archive' }] },
+      ],
     });
   });
 
-  it('emits inMailboxOtherThan inside the AND-base when multi-required is needed', () => {
+  it('combines multiple excluded mailboxes under OR inside NOT', () => {
+    const filter = buildEmailQueryFilter({ excludeMailboxIds: ['mb-trash', 'mb-spam'] });
+    assert.deepEqual(filter, {
+      operator: 'NOT',
+      conditions: [{ operator: 'OR', conditions: [{ inMailbox: 'mb-trash' }, { inMailbox: 'mb-spam' }] }],
+    });
+  });
+
+  it('appends the negated mailbox condition inside the AND operator when multi-required is needed', () => {
     const filter = buildEmailQueryFilter({
       requiredMailboxIds: ['mb-inbox', 'mb-label'],
       excludeMailboxIds: ['mb-archive'],
       isPinned: true,
     });
     assert.equal(filter.operator, 'AND');
-    assert.deepEqual(filter.conditions[0], {
-      inMailboxOtherThan: ['mb-archive'],
-      hasKeyword: '$flagged',
-    });
+    assert.deepEqual(filter.conditions[0], { hasKeyword: '$flagged' });
     assert.deepEqual(filter.conditions[1], { inMailbox: 'mb-inbox' });
     assert.deepEqual(filter.conditions[2], { inMailbox: 'mb-label' });
+    assert.deepEqual(filter.conditions[3], { operator: 'NOT', conditions: [{ inMailbox: 'mb-archive' }] });
   });
 
   it('keeps a single keyword condition flat when only one of isUnread/isPinned is set', () => {
@@ -917,11 +929,11 @@ describe('buildEmailQueryFilter', () => {
       text: 'invoice',
       hasAttachment: true,
       after: '2025-01-01T00:00:00Z',
-      inMailboxOtherThan: ['mb-archive'],
       hasKeyword: '$flagged',
     });
     assert.deepEqual(filter.conditions[1], { inMailbox: 'mb-inbox' });
     assert.deepEqual(filter.conditions[2], { inMailbox: 'mb-receipts' });
+    assert.deepEqual(filter.conditions[3], { operator: 'NOT', conditions: [{ inMailbox: 'mb-archive' }] });
   });
 
   it('treats empty requiredMailboxIds and empty excludeMailboxIds as absent', () => {
@@ -967,7 +979,7 @@ describe('advancedSearch and advancedSearchMetadata wire requiredMailboxIds corr
     assert.ok(filter.conditions.some((c: any) => c.hasKeyword === '$flagged'));
   });
 
-  it('advancedSearchMetadata sends inMailboxOtherThan when excludeMailboxIds is set', async () => {
+  it('advancedSearchMetadata sends a negated mailbox condition when excludeMailboxIds is set', async () => {
     const makeReq = mock.method(client, 'makeRequest', async () => QUERY_GET_RESPONSE);
 
     await client.advancedSearchMetadata({
@@ -977,8 +989,11 @@ describe('advancedSearch and advancedSearchMetadata wire requiredMailboxIds corr
 
     const filter = makeReq.mock.calls[0].arguments[0].methodCalls[0][1].filter;
     assert.deepEqual(filter, {
-      inMailbox: 'mb-parent',
-      inMailboxOtherThan: ['mb-child-archive'],
+      operator: 'AND',
+      conditions: [
+        { inMailbox: 'mb-parent' },
+        { operator: 'NOT', conditions: [{ inMailbox: 'mb-child-archive' }] },
+      ],
     });
   });
 
