@@ -1393,3 +1393,59 @@ describe('validateReadPath', () => {
     );
   });
 });
+
+describe('readConfinedFile / writeNewConfinedFile (O_NOFOLLOW)', () => {
+  it('reads a regular file inside the allowed directory', async () => {
+    const { mkdtempSync, writeFileSync } = await import('fs');
+    const { tmpdir } = await import('os');
+    const { join } = await import('path');
+    const allowed = mkdtempSync(join(tmpdir(), 'fm-readfd-'));
+    writeFileSync(join(allowed, 'ok.txt'), 'fine');
+    const canonical = await JmapClient.validateReadPath('ok.txt', allowed);
+    assert.equal((await JmapClient.readConfinedFile(canonical, allowed)).toString(), 'fine');
+  });
+
+  it('refuses a symlink swapped in after validation (TOCTOU)', async () => {
+    const { mkdtempSync, writeFileSync, symlinkSync, unlinkSync } = await import('fs');
+    const { tmpdir } = await import('os');
+    const { join } = await import('path');
+    const allowed = mkdtempSync(join(tmpdir(), 'fm-readfd-'));
+    const outside = mkdtempSync(join(tmpdir(), 'fm-out-'));
+    const target = join(allowed, 'swap.txt');
+    const secret = join(outside, 'secret.txt');
+    writeFileSync(target, 'original');
+    writeFileSync(secret, 'secret');
+    const canonical = await JmapClient.validateReadPath('swap.txt', allowed);
+    // Simulate the race: replace the validated target with a symlink to outside.
+    unlinkSync(target);
+    symlinkSync(secret, target);
+    await assert.rejects(
+      () => JmapClient.readConfinedFile(canonical, allowed),
+      /must resolve within|symlink/i,
+    );
+  });
+
+  it('creates a new file inside the allowed dir, refuses overwrite, and never follows a symlink', async () => {
+    const { mkdtempSync, writeFileSync, symlinkSync, readFileSync } = await import('fs');
+    const { tmpdir } = await import('os');
+    const { join } = await import('path');
+    const allowed = mkdtempSync(join(tmpdir(), 'fm-writefd-'));
+    const outside = mkdtempSync(join(tmpdir(), 'fm-out-'));
+    const created = join(allowed, 'new.bin');
+    await JmapClient.writeNewConfinedFile(created, Buffer.from('data'), allowed);
+    assert.equal(readFileSync(created, 'utf8'), 'data');
+
+    await assert.rejects(
+      () => JmapClient.writeNewConfinedFile(created, Buffer.from('overwrite'), allowed),
+      (e: any) => e?.code === 'EEXIST',
+    );
+    assert.equal(readFileSync(created, 'utf8'), 'data');
+
+    const outsideFile = join(outside, 'victim.txt');
+    writeFileSync(outsideFile, 'untouched');
+    const link = join(allowed, 'link.bin');
+    symlinkSync(outsideFile, link);
+    await assert.rejects(() => JmapClient.writeNewConfinedFile(link, Buffer.from('evil'), allowed));
+    assert.equal(readFileSync(outsideFile, 'utf8'), 'untouched');
+  });
+});
