@@ -1,7 +1,7 @@
 {
   "dxt_version": "0.1",
   "name": "fastmail-mcp",
-  "version": "1.13.4",
+  "version": "1.13.5",
   "description": "Unofficial MCP server for Fastmail API integration (not affiliated with or endorsed by Fastmail)",
   "author": {
     "name": "Jeremy Gill"
@@ -23,7 +23,8 @@
         "FASTMAIL_CALDAV_DISPLAY_NAME": "${user_config.fastmail_caldav_display_name}",
         "FASTMAIL_WEBDAV_URL": "${user_config.fastmail_webdav_url}",
         "FASTMAIL_WEBDAV_USERNAME": "${user_config.fastmail_webdav_username}",
-        "FASTMAIL_WEBDAV_PASSWORD": "${user_config.fastmail_webdav_password}"
+        "FASTMAIL_WEBDAV_PASSWORD": "${user_config.fastmail_webdav_password}",
+        "FASTMAIL_AUTO_SIGNATURE": "${user_config.fastmail_auto_signature}"
       }
     }
   },
@@ -71,6 +72,13 @@
       "title": "WebDAV Storage URL",
       "type": "string",
       "description": "HTTPS base URL of a WebDAV collection for save_attachment_to_webdav (e.g. https://myfiles.fastmail.com/ for Fastmail Files, or a Nextcloud files URL). Optional.",
+      "required": false
+    },
+    "fastmail_auto_signature": {
+      "title": "Automatic Email Signatures",
+      "type": "boolean",
+      "description": "Append each sending identity's configured signature to sent mail and newly saved drafts. Off by default.",
+      "default": false,
       "required": false
     },
     "fastmail_webdav_username": {

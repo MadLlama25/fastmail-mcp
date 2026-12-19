@@ -162,7 +162,7 @@ You can install this server as a Desktop Extension for Claude Desktop using the 
 - **send_email**: Send an email (supports threading via optional `inReplyTo` and `references` headers)
   - Parameters: `to` (required — array or comma-separated string), `cc` (optional array), `bcc` (optional array), `from` (optional), `mailboxId` (optional), `subject` (required), `textBody` (optional), `htmlBody` (optional), `inReplyTo` (optional array), `references` (optional array), `replyTo` (optional array), `attachments` (optional array — see [Email attachments on send](#email-attachments-on-send))
 - **reply_email**: Reply to an existing email with proper threading headers (automatically builds In-Reply-To and References). Set `send=false` to save as draft instead of sending.
-  - Parameters: `originalEmailId` (required), `to` (optional array, defaults to original sender), `cc` (optional array), `bcc` (optional array), `from` (optional), `textBody` (optional), `htmlBody` (optional), `send` (optional boolean, default: true), `replyTo` (optional array), `attachments` (optional array — see [Email attachments on send](#email-attachments-on-send))
+  - Parameters: `originalEmailId` (required), `to` (optional array, defaults to the original message's Reply-To address, then its sender), `cc` (optional array), `bcc` (optional array), `from` (optional), `textBody` (optional), `htmlBody` (optional), `send` (optional boolean, default: true; ambiguous values such as `"0"` are rejected instead of sending), `replyTo` (optional array), `attachments` (optional array — see [Email attachments on send](#email-attachments-on-send))
 - **create_draft**: Create an email draft (at least one of to/subject/body/attachments required; supports threading headers for reply drafts)
   - Parameters: `to` (optional array), `cc` (optional array), `bcc` (optional array), `from` (optional), `mailboxId` (optional), `subject` (optional), `textBody` (optional), `htmlBody` (optional), `replyTo` (optional array), `inReplyTo` (optional array), `references` (optional array), `attachments` (optional array — see [Email attachments on send](#email-attachments-on-send))
 - **edit_draft**: Save an updated replacement before deleting the original draft — only provided fields change; existing attachments are preserved. Returns the replacement's new email ID. State checks reject concurrent changes; if saving succeeds but cleanup fails, the error includes the replacement ID. Inspect both drafts rather than automatically repeating the edit.
@@ -367,7 +367,8 @@ Uploads respect the server's `maxSizeUpload` (~50 MB on Fastmail). Editing a dra
 ### Identity signatures
 
 Automatic signatures are disabled by default. To enable them, set `FASTMAIL_AUTO_SIGNATURE`
-to `1`, `true`, `yes`, or `on` in the server's environment.
+to `1`, `true`, `yes`, or `on` in the server's environment (Claude Desktop extension users
+can toggle **Automatic Email Signatures** in the extension settings).
 
 The descriptions of `send_email`, `reply_email`, `create_draft`, and `edit_draft` explicitly
 state whether automatic signatures are enabled or disabled. When enabled, the server adds a

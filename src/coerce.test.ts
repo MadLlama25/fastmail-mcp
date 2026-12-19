@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { coerceStringArray, coerceRecipients, coerceBool, redactBearerTokens, registerSecret } from './coerce.js';
+import { coerceStringArray, coerceRecipients, coerceBool, coerceStrictBool, redactBearerTokens, registerSecret } from './coerce.js';
 
 describe('coerceStringArray', () => {
   it('returns undefined for undefined input', () => {
@@ -126,6 +126,34 @@ describe('coerceBool', () => {
   it('returns undefined for numbers', () => {
     assert.equal(coerceBool(1), undefined);
     assert.equal(coerceBool(0), undefined);
+  });
+});
+
+describe('coerceStrictBool', () => {
+  it('accepts real booleans', () => {
+    assert.equal(coerceStrictBool(true, 'send'), true);
+    assert.equal(coerceStrictBool(false, 'send'), false);
+  });
+
+  it('accepts case-insensitive, whitespace-padded true/false strings', () => {
+    assert.equal(coerceStrictBool('true', 'send'), true);
+    assert.equal(coerceStrictBool(' FALSE ', 'send'), false);
+    assert.equal(coerceStrictBool('False', 'send'), false);
+  });
+
+  it('returns undefined for omitted values', () => {
+    assert.equal(coerceStrictBool(undefined, 'send'), undefined);
+    assert.equal(coerceStrictBool(null, 'send'), undefined);
+  });
+
+  it('throws InvalidParams for unrecognized values instead of guessing', () => {
+    for (const bad of ['0', '1', 'yes', 'no', '', 0, 1]) {
+      assert.throws(
+        () => coerceStrictBool(bad, 'send'),
+        (err: any) => err.code === -32602 && err.message.includes('send'),
+        `expected ${JSON.stringify(bad)} to be rejected`,
+      );
+    }
   });
 });
 
