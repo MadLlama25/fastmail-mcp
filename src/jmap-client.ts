@@ -154,6 +154,17 @@ export interface AttachmentInput {
   type?: string;
 }
 
+export class PostSendCleanupError extends Error {
+  constructor(
+    message: string,
+    public readonly submissionId: string,
+    public readonly emailId: string,
+  ) {
+    super(message);
+    this.name = 'PostSendCleanupError';
+  }
+}
+
 export class JmapClient {
   private auth: FastmailAuth;
   private session: JmapSession | null = null;
@@ -596,6 +607,96 @@ export class JmapClient {
     return identityId;
   }
 
+  /**
+   * Verify that the implicit Email/set triggered by onSuccessUpdateEmail moved
+   * the submitted message to Sent and cleared $draft. If the server reports a
+   * cleanup failure, or omits the implicit response and a readback shows the
+   * message is still a draft / outside Sent, retry the Email/set patch once.
+   * The EmailSubmission itself is never retried: the message has already been
+   * accepted for delivery. If cleanup still fails, throw an explicit
+   * sent-but-cleanup-failed error telling the caller not to resend.
+   */
+  private async verifyPostSendCleanup(params: {
+    emailId: string;
+    submissionId: string;
+    response: JmapResponse;
+    submissionIndex: number;
+    sentMailboxId: string;
+    fromDraft: boolean;
+  }): Promise<void> {
+    const { emailId, submissionId, response, submissionIndex, sentMailboxId, fromDraft } = params;
+    const trailing = (response.methodResponses || []).slice(submissionIndex + 1);
+    const implicitSet = trailing.find((entry: any) => Array.isArray(entry) && entry[0] === 'Email/set') as any;
+    const implicitError = trailing.find((entry: any) => Array.isArray(entry) && entry[0] === 'error') as any;
+
+    let failure: any = null;
+    if (implicitSet) {
+      failure = implicitSet[1]?.notUpdated?.[emailId] ?? null;
+      if (!failure) return; // cleanup acknowledged
+    } else if (implicitError) {
+      failure = implicitError[1] ?? { type: 'serverError' };
+    } else {
+      // No implicit Email/set response in the reply. Ask the server for the
+      // message's current state; only treat it as failed when we positively
+      // see it is still a draft or not in Sent.
+      const state = await this.readBackSendCleanup(emailId, sentMailboxId, fromDraft);
+      if (state !== false) return;
+      failure = { type: 'cleanupNotApplied', description: 'message is still a draft or not in Sent' };
+    }
+
+    const fixReasonBase = `${failure.type || 'error'}${failure.description ? ' - ' + failure.description : ''}`;
+    const patch: Record<string, any> = fromDraft
+      ? { mailboxIds: { [sentMailboxId]: true }, 'keywords/$draft': null, 'keywords/$seen': true }
+      : { mailboxIds: { [sentMailboxId]: true }, keywords: { $seen: true } };
+    let fixReason = fixReasonBase;
+    try {
+      const session = await this.getSession();
+      const fixResponse = await this.makeRequest({
+        using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail'],
+        methodCalls: [
+          ['Email/set', { accountId: session.accountId, update: { [emailId]: patch } }, 'fixCleanup'],
+        ],
+      });
+      const fixResult = this.getMethodResult(fixResponse, 0);
+      const fixErr = fixResult?.notUpdated?.[emailId];
+      const acknowledged = fixResult?.updated && Object.prototype.hasOwnProperty.call(fixResult.updated, emailId);
+      if (!fixErr && acknowledged) return;
+      fixReason = fixErr
+        ? `${fixErr.type}${fixErr.description ? ' - ' + fixErr.description : ''}`
+        : 'cleanup update was not acknowledged';
+    } catch (error) {
+      fixReason = error instanceof Error ? error.message : String(error);
+    }
+
+    throw new PostSendCleanupError(
+      `Email was sent (submission ID: ${submissionId}), but post-send cleanup failed for message '${emailId}': ${fixReason}. ` +
+      `Do not resend it. Move the message to Sent and remove its draft status manually.`,
+      submissionId,
+      emailId,
+    );
+  }
+
+  /** true = clean, false = still draft / not in Sent, null = could not verify. */
+  private async readBackSendCleanup(emailId: string, sentMailboxId: string, fromDraft: boolean): Promise<boolean | null> {
+    try {
+      const session = await this.getSession();
+      const response = await this.makeRequest({
+        using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail'],
+        methodCalls: [
+          ['Email/get', { accountId: session.accountId, ids: [emailId], properties: ['id', 'keywords', 'mailboxIds'] }, 'checkCleanup'],
+        ],
+      });
+      const list = this.getListResult(response, 0);
+      const current = list[0];
+      if (!current || typeof current !== 'object') return null;
+      const cleanKeywords = !fromDraft || !current.keywords?.$draft;
+      const inSent = !!current.mailboxIds?.[sentMailboxId];
+      return cleanKeywords && inSent;
+    } catch {
+      return null;
+    }
+  }
+
   async sendEmail(email: {
     to: string[];
     cc?: string[];
@@ -731,6 +832,15 @@ export class JmapClient {
     if (!submissionId) {
       throw new Error('Email submission returned no submission ID');
     }
+
+    await this.verifyPostSendCleanup({
+      emailId,
+      submissionId,
+      response,
+      submissionIndex: 1,
+      sentMailboxId: sentMailbox.id,
+      fromDraft: false,
+    });
 
     return submissionId;
   }
@@ -922,15 +1032,13 @@ export class JmapClient {
     const mergedBcc = updates.bcc !== undefined ? updates.bcc.map(addr => ({ email: addr })) : (existingEmail.bcc || []);
     const mergedReplyTo = updates.replyTo !== undefined ? updates.replyTo.map(addr => ({ email: addr })) : (existingEmail.replyTo || null);
 
-    // Only sign replacements. Carry untouched parts over verbatim.
-    const {
-      textBody: textBodyValue = existingTextValue,
-      htmlBody: htmlBodyValue = existingHtmlValue,
-    } = applyIdentitySignature(updates, sender.signature);
+    // Only sign replacements; untouched bodies are carried over verbatim below.
 
     const emailObject: any = {
       mailboxIds: existingEmail.mailboxIds,
-      keywords: { $draft: true },
+      // Keep every existing keyword; editing the subject should not clear
+      // $flagged/$seen/custom labels. The replacement is still a draft.
+      keywords: { ...(existingEmail.keywords || {}), $draft: true },
       from: [sender.from],
       to: mergedTo,
       cc: mergedCc,
@@ -941,14 +1049,50 @@ export class JmapClient {
       ...(mergedReplyTo?.length && { replyTo: mergedReplyTo }),
     };
 
-    if (textBodyValue) emailObject.textBody = [{ partId: 'text', type: 'text/plain' }];
-    if (htmlBodyValue) emailObject.htmlBody = [{ partId: 'html', type: 'text/html' }];
-    if (textBodyValue || htmlBodyValue) {
-      emailObject.bodyValues = {
-        ...(textBodyValue && { text: { value: textBodyValue } }),
-        ...(htmlBodyValue && { html: { value: htmlBodyValue } }),
-      };
-    }
+    // Preserve every existing part of each MIME type when the caller did not
+    // replace that body. A subject-only edit must not collapse a multi-part
+    // body or drop alternatives; if a part has no retrievable value we cannot
+    // faithfully rebuild the draft, so fail before anything is written.
+    const preservedBodyValues: Record<string, { value: string }> = {};
+    const buildBodyParts = (
+      field: 'textBody' | 'htmlBody',
+      mimeType: string,
+      replacement: string | undefined,
+      newPartId: string,
+    ): any[] | undefined => {
+      if (replacement !== undefined) {
+        if (!replacement) return undefined;
+        let partId = newPartId;
+        if (Object.prototype.hasOwnProperty.call(preservedBodyValues, partId)) partId = `${newPartId}-new`;
+        preservedBodyValues[partId] = { value: replacement };
+        return [{ partId, type: mimeType }];
+      }
+      const existingParts = (existingEmail[field] || []).filter((part: any) => part.type === mimeType);
+      if (existingParts.length === 0) return undefined;
+      const copied: any[] = [];
+      for (const part of existingParts) {
+        const value = part.partId != null ? bodyValues[part.partId]?.value : undefined;
+        if (typeof value !== 'string') {
+          throw new Error(
+            `Cannot safely preserve existing ${field} (${mimeType}) body part '${part.partId ?? 'unknown'}': ` +
+            `its value was not returned by the server, so recreating the draft would lose content. ` +
+            `The original draft was not changed. Provide ${field} explicitly to replace it.`
+          );
+        }
+        preservedBodyValues[part.partId] = { value };
+        copied.push({ partId: part.partId, type: mimeType });
+      }
+      return copied;
+    };
+
+    // applyIdentitySignature only signs caller-provided replacements; untouched
+    // bodies (undefined here) are carried over verbatim above.
+    const { textBody: replacementText, htmlBody: replacementHtml } = applyIdentitySignature(updates, sender.signature);
+    const preservedTextParts = buildBodyParts('textBody', 'text/plain', replacementText, 'text');
+    const preservedHtmlParts = buildBodyParts('htmlBody', 'text/html', replacementHtml, 'html');
+    if (preservedTextParts) emailObject.textBody = preservedTextParts;
+    if (preservedHtmlParts) emailObject.htmlBody = preservedHtmlParts;
+    if (Object.keys(preservedBodyValues).length > 0) emailObject.bodyValues = preservedBodyValues;
 
     // Carry existing attachments into the recreated draft — the recreate used
     // to silently strip them. Same-account blobIds are directly reusable, so
@@ -1123,6 +1267,15 @@ export class JmapClient {
     if (!submissionId) {
       throw new Error('Draft submission returned no submission ID');
     }
+
+    await this.verifyPostSendCleanup({
+      emailId,
+      submissionId,
+      response,
+      submissionIndex: 0,
+      sentMailboxId: sentMailbox.id,
+      fromDraft: true,
+    });
 
     return submissionId;
   }

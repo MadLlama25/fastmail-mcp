@@ -49,44 +49,92 @@ describe('masked authoring through MCP tools', () => {
         });
       }
       const request = JSON.parse(init!.body as string);
-      const methodResponses = request.methodCalls.map(([method, args, id]: any) => {
+      const methodResponses: any[] = [];
+      let lastCreatedEmailId: string | undefined;
+      const applyPatch = (emailId: string, patch: Record<string, any>) => {
+        const stored = emails.get(emailId);
+        if (!stored) return;
+        for (const [key, value] of Object.entries(patch)) {
+          if (key.startsWith('keywords/')) {
+            const keyword = key.slice('keywords/'.length);
+            stored.keywords ||= {};
+            if (value === null) delete stored.keywords[keyword];
+            else stored.keywords[keyword] = value;
+          } else if (key === 'keywords') {
+            stored.keywords = { ...value };
+          } else {
+            stored[key] = value;
+          }
+        }
+      };
+      for (const [method, args, id] of request.methodCalls as any[]) {
         calls.push({ method, args, using: request.using });
         switch (method) {
-          case 'Identity/get': return [method, { list: identities }, id];
+          case 'Identity/get': methodResponses.push([method, { list: identities }, id]); break;
           case 'Identity/set': {
-            if (identityError === 'denied') return [method, { notCreated: { maskedSender: { type: 'forbiddenFrom', description: 'Mask cannot send' } } }, id];
-            if (identityError === 'missingId') return [method, { created: { maskedSender: {} } }, id];
+            if (identityError === 'denied') { methodResponses.push([method, { notCreated: { maskedSender: { type: 'forbiddenFrom', description: 'Mask cannot send' } } }, id]); break; }
+            if (identityError === 'missingId') { methodResponses.push([method, { created: { maskedSender: {} } }, id]); break; }
             const identity = { ...args.create.maskedSender, id: 'masked-identity' };
             identities.push(identity);
-            return [method, { created: { maskedSender: identity } }, id];
+            methodResponses.push([method, { created: { maskedSender: identity } }, id]);
+            break;
           }
-          case 'Mailbox/get': return [method, { list: [
+          case 'Mailbox/get': methodResponses.push([method, { list: [
             { id: 'drafts', role: 'drafts', name: 'Drafts' },
             ...(hasSentMailbox ? [{ id: 'sent', role: 'sent', name: 'Sent' }] : []),
-          ] }, id];
-          case 'MaskedEmail/get': return maskError
+          ] }, id]); break;
+          case 'MaskedEmail/get': methodResponses.push(maskError
             ? ['error', { type: 'forbidden' }, id]
-            : [method, { accountId: 'account', list: masks }, id];
-          case 'Email/get': return [method, {
+            : [method, { accountId: 'account', list: masks }, id]); break;
+          case 'Email/get': methodResponses.push([method, {
             state: 'fixture-state',
             list: args.ids.filter((emailId: string) => emails.has(emailId)).map((emailId: string) => {
               const stored = emails.get(emailId);
               return Object.fromEntries(args.properties.filter((key: string) => key in stored).map((key: string) => [key, stored[key]]));
             }),
-          }, id];
+          }, id]); break;
           case 'Email/set': {
             if (args.destroy) {
               for (const oldId of args.destroy) emails.delete(oldId);
-              return [method, { destroyed: args.destroy, oldState: 'fixture-state', newState: 'fixture-state' }, id];
+              methodResponses.push([method, { destroyed: args.destroy, oldState: 'fixture-state', newState: 'fixture-state' }, id]);
+              break;
+            }
+            if (args.update) {
+              const updated: Record<string, null> = {};
+              for (const [emailId, patch] of Object.entries(args.update as Record<string, any>)) {
+                if (!emails.has(emailId)) continue;
+                applyPatch(emailId, patch);
+                updated[emailId] = null;
+              }
+              methodResponses.push([method, { updated, oldState: 'fixture-state', newState: 'fixture-state' }, id]);
+              break;
             }
             const emailId = `draft-${++nextId}`;
             emails.set(emailId, { ...args.create.draft, id: emailId });
-            return [method, { created: { draft: { id: emailId } }, oldState: 'fixture-state', newState: 'fixture-state' }, id];
+            lastCreatedEmailId = emailId;
+            methodResponses.push([method, { created: { draft: { id: emailId } }, oldState: 'fixture-state', newState: 'fixture-state' }, id]);
+            break;
           }
-          case 'EmailSubmission/set': return [method, { created: { submission: { id: 'submission' } } }, id];
+          case 'EmailSubmission/set': {
+            methodResponses.push([method, { created: { submission: { id: 'submission' } } }, id]);
+            // RFC 8621 §7.5: onSuccessUpdateEmail triggers an implicit Email/set
+            // whose response follows the EmailSubmission/set response.
+            if (args.onSuccessUpdateEmail) {
+              const submittedId = args.create.submission.emailId;
+              const targetId = submittedId.startsWith('#') ? lastCreatedEmailId : submittedId;
+              const patch = args.onSuccessUpdateEmail['#submission'];
+              const updated: Record<string, null> = {};
+              if (targetId && emails.has(targetId) && patch) {
+                applyPatch(targetId, patch);
+                updated[targetId] = null;
+              }
+              methodResponses.push(['Email/set', { updated, oldState: 'fixture-state', newState: 'fixture-state' }, id]);
+            }
+            break;
+          }
           default: throw new Error(`Unexpected method: ${method}`);
         }
-      });
+      }
       return Response.json({ methodResponses, sessionState: 'fixture' });
     });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -216,6 +264,11 @@ describe('masked authoring through MCP tools', () => {
           : { emailId: 'existing' };
       emails.set('existing', { id: 'existing', from: [{ email: MASK }], to: [{ email: 'recipient@example.com' }], keywords: { $draft: true } });
       await client.callTool({ name: tool, arguments: args });
+      // Sending a draft moves it out of Drafts; create a fresh draft so the
+      // second call exercises identity reuse rather than resending sent mail.
+      if (tool === 'send_draft') {
+        emails.set('existing', { id: 'existing', from: [{ email: MASK }], to: [{ email: 'recipient@example.com' }], keywords: { $draft: true } });
+      }
       await client.callTool({ name: tool, arguments: args });
       const creation = calls.filter(call => call.method === 'Identity/set');
       assert.equal(creation.length, 1);

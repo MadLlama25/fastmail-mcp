@@ -461,7 +461,8 @@ describe('updateDraft', () => {
 
     const emailObj = makeReq.mock.calls[1].arguments[0].methodCalls[0][1].create.draft;
     assert.equal(emailObj.htmlBody, undefined);
-    assert.deepEqual(emailObj.bodyValues, { text: { value: 'Plain only' } });
+    assert.deepEqual(emailObj.textBody.map((p: any) => p.partId), ['1']);
+    assert.deepEqual(emailObj.bodyValues, { '1': { value: 'Plain only' } });
   });
 
   it('preserves both bodies from their own parts on a subject-only edit', async () => {
@@ -484,9 +485,11 @@ describe('updateDraft', () => {
     await client.updateDraft('draft-1', { subject: 'New subject' });
 
     const emailObj = makeReq.mock.calls[1].arguments[0].methodCalls[0][1].create.draft;
+    assert.deepEqual(emailObj.textBody.map((p: any) => p.partId), ['1']);
+    assert.deepEqual(emailObj.htmlBody.map((p: any) => p.partId), ['2']);
     assert.deepEqual(emailObj.bodyValues, {
-      text: { value: 'The text' },
-      html: { value: '<p>The html</p>' },
+      '1': { value: 'The text' },
+      '2': { value: '<p>The html</p>' },
     });
   });
 
@@ -511,7 +514,7 @@ describe('updateDraft', () => {
 
     const emailObj = makeReq.mock.calls[1].arguments[0].methodCalls[0][1].create.draft;
     assert.equal(emailObj.bodyValues.text.value, 'NEW text');
-    assert.equal(emailObj.bodyValues.html.value, '<p>The html</p>');
+    assert.equal(emailObj.bodyValues['2'].value, '<p>The html</p>');
   });
 });
 
@@ -634,7 +637,10 @@ describe('sendDraft', () => {
       if (req.methodCalls[0][0] === 'Email/get') {
         return { methodResponses: [['Email/get', { list: [SENDABLE_DRAFT] }, 'getEmail']] };
       }
-      return { methodResponses: [['EmailSubmission/set', { created: { submission: { id: 'sub-1' } } }, 'submitDraft']] };
+      return { methodResponses: [
+        ['EmailSubmission/set', { created: { submission: { id: 'sub-1' } } }, 'submitDraft'],
+        ['Email/set', { updated: { 'draft-1': null } }, 'submitDraft'],
+      ] };
     });
 
     const subId = await client.sendDraft('draft-1');
@@ -1327,7 +1333,10 @@ describe('sendDraft wildcard identity', () => {
       if (req.methodCalls[0][0] === 'Email/get') {
         return { methodResponses: [['Email/get', { list: [wildcardDraft] }, 'getEmail']] };
       }
-      return { methodResponses: [['EmailSubmission/set', { created: { submission: { id: 'sub-1' } } }, 'submitDraft']] };
+      return { methodResponses: [
+        ['EmailSubmission/set', { created: { submission: { id: 'sub-1' } } }, 'submitDraft'],
+        ['Email/set', { updated: { 'draft-1': null } }, 'submitDraft'],
+      ] };
     });
 
     return makeReq;
@@ -1694,8 +1703,10 @@ describe('updateDraft identity signature', () => {
     const makeReq = stubEdit(client, signedMultipart);
     await client.updateDraft('draft-1', { from: 'ME@EXAMPLE.COM' });
     const draft = createdDraft(makeReq);
-    assert.equal(draft.bodyValues.text.value, signedMultipart.bodyValues['1'].value);
-    assert.equal(draft.bodyValues.html.value, signedMultipart.bodyValues['2'].value);
+    assert.deepEqual(draft.textBody.map((p: any) => p.partId), ['1']);
+    assert.deepEqual(draft.htmlBody.map((p: any) => p.partId), ['2']);
+    assert.equal(draft.bodyValues['1'].value, signedMultipart.bodyValues['1'].value);
+    assert.equal(draft.bodyValues['2'].value, signedMultipart.bodyValues['2'].value);
   });
 
   it('allows a sender change without replacing bodies by default', async () => {
@@ -1704,8 +1715,8 @@ describe('updateDraft identity signature', () => {
     await client.updateDraft('draft-1', { from: 'work@example.com' });
     const draft = createdDraft(makeReq);
     assert.equal(draft.from[0].email, 'work@example.com');
-    assert.equal(draft.bodyValues.text.value, signedMultipart.bodyValues['1'].value);
-    assert.equal(draft.bodyValues.html.value, signedMultipart.bodyValues['2'].value);
+    assert.equal(draft.bodyValues['1'].value, signedMultipart.bodyValues['1'].value);
+    assert.equal(draft.bodyValues['2'].value, signedMultipart.bodyValues['2'].value);
   });
 
   describe('sender changes involving Masked Email', () => {

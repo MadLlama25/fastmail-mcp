@@ -8,7 +8,7 @@ import {
   McpError,
 } from '@modelcontextprotocol/sdk/types.js';
 import { FastmailAuth, FastmailConfig } from './auth.js';
-import { JmapClient, QueryResult } from './jmap-client.js';
+import { JmapClient, QueryResult, PostSendCleanupError } from './jmap-client.js';
 import { ContactsCalendarClient } from './contacts-calendar.js';
 import { CalDAVCalendarClient } from './caldav-client.js';
 import { WebDAVFilesClient, filesAvailabilitySection } from './webdav-files-client.js';
@@ -560,7 +560,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: 'edit_draft',
-        description: 'Edit an existing draft email by saving a replacement before deleting the original. Only fields you provide will be changed; others are preserved. Concurrent changes can leave both drafts. If cleanup fails, the error includes the saved replacement ID: inspect both drafts instead of automatically repeating the edit.' + signatureNote + editSignatureNote,
+        description: 'Edit an existing draft email by saving a replacement before deleting the original. Only fields you provide will be changed; existing keywords, attachments, and untouched multi-part bodies are preserved (edits that cannot faithfully rebuild a body are rejected before writing). Concurrent changes can leave both drafts. If cleanup fails, the error includes the saved replacement ID: inspect both drafts instead of automatically repeating the edit.' + signatureNote + editSignatureNote,
         inputSchema: {
           type: 'object',
           properties: {
@@ -625,7 +625,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: 'send_draft',
-        description: 'Send an existing draft email. The draft must have recipients (to/cc/bcc) and a from address. An owned, active Masked Email from address without a matching sending identity creates a persistent sending identity before submission. After sending, the email is moved to the Sent folder and the draft keyword is removed.',
+        description: 'Send an existing draft email. The draft must have recipients (to/cc/bcc) and a from address. An owned, active Masked Email from address without a matching sending identity creates a persistent sending identity before submission. After sending, the email is moved to the Sent folder and the draft keyword is removed. If that cleanup cannot be confirmed, the tool returns a warning with the message ID — do not resend it.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -2817,6 +2817,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${name}`);
     }
   } catch (error) {
+    if (error instanceof PostSendCleanupError) {
+      // The message was already accepted for delivery. Surface this as a
+      // tool-result warning (not a generic failure, which invites a resend).
+      return {
+        content: [{ type: 'text', text: `WARNING: ${error.message}` }],
+        isError: true,
+      };
+    }
     if (error instanceof McpError) {
       // Redact defensively even on the McpError path — in-file McpErrors are
       // static today, but this makes redaction a single choke point so a future
