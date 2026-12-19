@@ -17,8 +17,10 @@ import { autoSignatureEnabled } from './signature.js';
 import { coerceRecipients, coerceStringArray, coerceStrictBool, redactBearerTokens, registerSecret } from './coerce.js';
 import { resolveReplyRecipients, shouldSendReply } from './reply.js';
 import { formatPostSendCleanupWarning } from './error-format.js';
+import { confirmationRequired, requireConfirmation } from './confirm.js';
+import { applyToolPolicy } from './tool-policy.js';
 import { pathToFileURL } from 'node:url';
-import { realpathSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 
 export const server = new Server(
   {
@@ -179,6 +181,20 @@ function getDownloadDir(): string | undefined {
   ]).value;
 }
 
+// Best-effort preflight for the confirmation gate: does savePath name an
+// existing entry inside the download directory? Errors here (invalid path,
+// missing file) are left for the real download path to report.
+function savePathExists(savePath: unknown): boolean {
+  if (typeof savePath !== 'string' || !savePath) return false;
+  try {
+    const target = JmapClient.validateSavePath(savePath, getDownloadDir());
+    lstatSync(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // Clamp a caller-supplied limit into [1, max], tolerating string and NaN input
 // (a lenient client may send "20", and a bare Number("abc") would yield NaN →
 // an unbounded/negative JMAP query).
@@ -207,8 +223,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
   const editSignatureNote = signaturesEnabled
     ? ' Only replaced body parts are signed. When changing the sender, replace every existing body part to avoid retaining old signatures.'
     : '';
-  return {
-    tools: [
+  const confirmRequired = confirmationRequired();
+  const tools = [
       {
         name: 'list_mailboxes',
         description: 'List mailboxes in the Fastmail account. By default returns all mailboxes with full metadata; on accounts with hundreds of mailboxes the full result can exceed the MCP tool result window. Use `properties: ["id","name","parentId"]` for a slim view, and/or `parentId` to filter to one level of children.',
@@ -1599,7 +1615,9 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
           },
         },
       },
-    ],
+  ];
+  return {
+    tools: tools.map((tool) => applyToolPolicy(tool as any, confirmRequired)),
   };
 });
 
@@ -1729,6 +1747,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'send_email': {
         const { from, mailboxId, subject, textBody, htmlBody, inReplyTo, references } = args as any;
         const { to: toArray, cc, bcc, replyTo } = coerceRecipients(args as any);
+        requireConfirmation((args as any).confirm, 'send this email');
         if (!toArray || toArray.length === 0) {
           throw new McpError(ErrorCode.InvalidParams, 'to field is required and must be a non-empty array');
         }
@@ -1771,6 +1790,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const { originalEmailId, from, textBody, htmlBody, send } = args as any;
         const { to: toArray, cc, bcc, replyTo } = coerceRecipients(args as any);
         const shouldSend = shouldSendReply(send);
+        if (shouldSend) requireConfirmation((args as any).confirm, 'send this reply');
         if (!originalEmailId) {
           throw new McpError(ErrorCode.InvalidParams, 'originalEmailId is required');
         }
@@ -1919,6 +1939,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case 'send_draft': {
         const { emailId } = args as any;
+        requireConfirmation((args as any).confirm, 'send this draft');
         if (!emailId) {
           throw new McpError(ErrorCode.InvalidParams, 'emailId is required');
         }
@@ -2057,6 +2078,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case 'delete_contact': {
         const { contactId, expectState } = args as any;
+        requireConfirmation((args as any).confirm, 'delete this contact');
         if (!contactId) {
           throw new McpError(ErrorCode.InvalidParams, 'contactId is required');
         }
@@ -2149,6 +2171,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case 'delete_calendar_event': {
         const { eventId, confirmRecurring } = args as any;
+        requireConfirmation((args as any).confirm, 'delete this calendar event');
         if (!eventId) {
           throw new McpError(ErrorCode.InvalidParams, 'eventId is required');
         }
@@ -2227,6 +2250,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case 'delete_email': {
         const { emailId } = args as any;
+        requireConfirmation((args as any).confirm, 'delete this email');
         if (!emailId) {
           throw new McpError(ErrorCode.InvalidParams, 'emailId is required');
         }
@@ -2338,6 +2362,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         if (!emailId || !attachmentId) {
           throw new McpError(ErrorCode.InvalidParams, 'emailId and attachmentId are required');
         }
+        if (savePath && savePathExists(savePath)) {
+          requireConfirmation((args as any).confirm, 'overwrite an existing local file');
+        }
         const client = initializeClient();
         try {
           if (savePath) {
@@ -2384,6 +2411,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         if (!remotePath) {
           throw new McpError(ErrorCode.InvalidParams, 'remotePath is required');
         }
+        const overwriteFlag = coerceStrictBool(overwrite, 'overwrite') ?? false;
+        if (overwriteFlag) {
+          requireConfirmation((args as any).confirm, 'overwrite the remote WebDAV file');
+        }
         const dav = initializeWebDAVClient();
         if (!dav) {
           throw new McpError(ErrorCode.InvalidRequest, 'WebDAV storage not configured. Set FASTMAIL_WEBDAV_URL, FASTMAIL_WEBDAV_USERNAME, and FASTMAIL_WEBDAV_PASSWORD (for Fastmail Files use https://myfiles.fastmail.com/ with a Files-scoped app password).');
@@ -2392,7 +2423,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const { buffer, type, name } = await client.fetchAttachmentBuffer(emailId, attachmentId);
         const result = await dav.uploadBuffer(buffer, remotePath, {
           contentType: type,
-          overwrite: coerceStrictBool(overwrite, 'overwrite') ?? false,
+          overwrite: overwriteFlag,
           createParents: coerceStrictBool(createParents, 'createParents') ?? true,
         });
         return {
@@ -2583,6 +2614,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case 'bulk_delete': {
         const { emailIds } = args as any;
+        requireConfirmation((args as any).confirm, 'delete these emails');
         if (!emailIds || !Array.isArray(emailIds) || emailIds.length === 0) {
           throw new McpError(ErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
         }
@@ -2726,6 +2758,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'test_bulk_operations': {
         const { limit = 3 } = args as any;
         const dryRun = coerceStrictBool((args as any).dryRun, 'dryRun') ?? true;
+        if (!dryRun) requireConfirmation((args as any).confirm, 'execute bulk operations');
         const client = initializeClient();
         
         // Get some recent emails to test with
