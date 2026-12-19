@@ -15,6 +15,11 @@
  * replayed, rather than stacking a second copy.
  */
 
+export function autoSignatureEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const value = env.FASTMAIL_AUTO_SIGNATURE?.trim().toLowerCase();
+  return value === '1' || value === 'true' || value === 'yes' || value === 'on';
+}
+
 /**
  * Tags that carry visible content even with no accompanying text — a logo-only
  * signature is a real signature, so a naive "strip tags, is it blank?" test would

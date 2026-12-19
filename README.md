@@ -366,8 +366,11 @@ Uploads respect the server's `maxSizeUpload` (~50 MB on Fastmail). Editing a dra
 
 ### Identity signatures
 
-`send_email`, `reply_email`, `create_draft`, and `edit_draft` append the sending identity's
-signature, matching what the Fastmail web client composes. The signature comes from the JMAP
+Automatic signatures are disabled by default. To enable them, set `FASTMAIL_AUTO_SIGNATURE=1`
+in the server's environment.
+
+When enabled, `send_email`, `reply_email`, `create_draft`, and `edit_draft` append the sending
+identity's signature, matching the Fastmail web client. The signature comes from the JMAP
 identity that was resolved for the message (`textSignature` / `htmlSignature`, RFC 8621 §6.1),
 so it follows the `from` address — including wildcard identities such as `*@example.com`.
 

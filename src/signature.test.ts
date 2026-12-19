@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  autoSignatureEnabled,
   hasTextSignature,
   hasHtmlSignature,
   appendTextSignature,
@@ -13,6 +14,21 @@ import {
 const TEXT_SIG = 'Best Regards, \n\nThe Example Team.\n\n\n';
 const HTML_SIG = '<div><div><span>Best Regards,&nbsp;</span></div><div><span>The Example Team.</span></div><div><img src="https://example.com/logo.png"><br></div></div><div><br></div>';
 const EMPTY_HTML_SIG = '<div><br></div><div><br></div>';
+
+describe('autoSignatureEnabled', () => {
+  it('accepts only the opt-in values, ignoring case and surrounding whitespace', () => {
+    for (const value of [' 1 ', 'True', '\tYES\n', 'oN']) {
+      assert.equal(autoSignatureEnabled({ FASTMAIL_AUTO_SIGNATURE: value }), true, value);
+    }
+  });
+
+  it('defaults to off for missing or unrecognized values', () => {
+    assert.equal(autoSignatureEnabled({}), false);
+    for (const value of ['', ' ', '0', 'false', 'no', 'off', '01', 'trueish']) {
+      assert.equal(autoSignatureEnabled({ FASTMAIL_AUTO_SIGNATURE: value }), false, value);
+    }
+  });
+});
 
 describe('hasTextSignature', () => {
   it('accepts a signature with content', () => {

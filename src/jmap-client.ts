@@ -1,6 +1,6 @@
 import { FastmailAuth } from './auth.js';
 import { validateFastmailUrl } from './url-validation.js';
-import { applyIdentitySignature, appendTextSignature, appendHtmlSignature } from './signature.js';
+import { applyIdentitySignature, autoSignatureEnabled, type IdentitySignature } from './signature.js';
 import { writeFile, mkdir, realpath, stat, lstat, unlink, readFile } from 'fs/promises';
 import { dirname, resolve, normalize, sep, basename, join } from 'path';
 import { homedir } from 'os';
@@ -532,8 +532,7 @@ export class JmapClient {
   private async resolveSender(from?: string): Promise<{
     from: { email: string; name?: string };
     identityId?: string;
-    textSignature?: string;
-    htmlSignature?: string;
+    signature?: IdentitySignature;
   }> {
     const identities = await this.getIdentities();
     if (!identities?.length) throw new Error('No sending identities found');
@@ -544,8 +543,10 @@ export class JmapClient {
       return {
         from: { name: identity.name, email: from || identity.email },
         identityId: identity.id,
-        textSignature: identity.textSignature,
-        htmlSignature: identity.htmlSignature,
+        signature: autoSignatureEnabled() ? {
+          textSignature: identity.textSignature,
+          htmlSignature: identity.htmlSignature,
+        } : undefined,
       };
     }
 
@@ -634,13 +635,7 @@ export class JmapClient {
       throw new Error('Either textBody or htmlBody must be provided');
     }
 
-    // Apply the sending identity's configured signature, as the Fastmail web
-    // client does. Checked after the body validation above so an empty body can
-    // never be turned into a signature-only message.
-    const { textBody, htmlBody } = applyIdentitySignature(
-      { textBody: email.textBody, htmlBody: email.htmlBody },
-      sender,
-    );
+    const { textBody, htmlBody } = applyIdentitySignature(email, sender.signature);
 
     const initialMailboxIds: Record<string, boolean> = {};
     initialMailboxIds[initialMailboxId] = true;
@@ -763,12 +758,7 @@ export class JmapClient {
 
     const sender = await this.resolveSender(email.from);
 
-    // Sign with the resolved identity, matching sendEmail — a draft is composed
-    // mail, and reply_email routes through here when send=false.
-    const { textBody, htmlBody } = applyIdentitySignature(
-      { textBody: email.textBody, htmlBody: email.htmlBody },
-      sender,
-    );
+    const { textBody, htmlBody } = applyIdentitySignature(email, sender.signature);
 
     // Resolve drafts mailbox
     let draftMailboxId: string;
@@ -915,15 +905,11 @@ export class JmapClient {
     const mergedBcc = updates.bcc !== undefined ? updates.bcc.map(addr => ({ email: addr })) : (existingEmail.bcc || []);
     const mergedReplyTo = updates.replyTo !== undefined ? updates.replyTo.map(addr => ({ email: addr })) : (existingEmail.replyTo || null);
 
-    // A replaced body is re-signed; an untouched one is carried over verbatim so
-    // an unrelated edit (subject only, say) never rewrites body content. Appending
-    // is idempotent, so a caller replaying an already-signed body stays single-signed.
-    const textBodyValue = updates.textBody !== undefined
-      ? appendTextSignature(updates.textBody, sender.textSignature)
-      : existingTextValue;
-    const htmlBodyValue = updates.htmlBody !== undefined
-      ? appendHtmlSignature(updates.htmlBody, sender.htmlSignature)
-      : existingHtmlValue;
+    // Only sign replacements. Carry untouched parts over verbatim.
+    const {
+      textBody: textBodyValue = existingTextValue,
+      htmlBody: htmlBodyValue = existingHtmlValue,
+    } = applyIdentitySignature(updates, sender.signature);
 
     const emailObject: any = {
       mailboxIds: existingEmail.mailboxIds,

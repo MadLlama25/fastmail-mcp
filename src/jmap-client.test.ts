@@ -1,4 +1,4 @@
-import { describe, it, beforeEach, mock } from 'node:test';
+import { describe, it, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { homedir } from 'os';
 import { resolve, join, basename, sep } from 'path';
@@ -1365,7 +1365,22 @@ const BLANK_SIGNATURE_IDENTITY = {
   htmlSignature: '<div><br></div><div><br></div>',
 };
 
+function enableAutoSignatureForTests() {
+  let previous: string | undefined;
+
+  beforeEach(() => {
+    previous = process.env.FASTMAIL_AUTO_SIGNATURE;
+    process.env.FASTMAIL_AUTO_SIGNATURE = '1';
+  });
+
+  afterEach(() => {
+    if (previous === undefined) delete process.env.FASTMAIL_AUTO_SIGNATURE;
+    else process.env.FASTMAIL_AUTO_SIGNATURE = previous;
+  });
+}
+
 describe('sendEmail identity signature', () => {
+  enableAutoSignatureForTests();
   let client: JmapClient;
 
   beforeEach(() => {
@@ -1383,7 +1398,23 @@ describe('sendEmail identity signature', () => {
     }));
   }
 
-  it('appends the identity signature to both bodies', async () => {
+  for (const value of [undefined, '0', 'garbage']) {
+    it(`leaves both bodies untouched when FASTMAIL_AUTO_SIGNATURE is ${value ?? 'unset'}`, async () => {
+      if (value === undefined) delete process.env.FASTMAIL_AUTO_SIGNATURE;
+      else process.env.FASTMAIL_AUTO_SIGNATURE = value;
+      const makeReq = stubSend(client);
+      const textBody = 'Hello  \n';
+      const htmlBody = '<div>Hello</div>\n';
+
+      await client.sendEmail({ to: ['bob@example.com'], subject: 'Test', textBody, htmlBody });
+
+      const draft = makeReq.mock.calls[0].arguments[0].methodCalls[0][1].create.draft;
+      assert.equal(draft.bodyValues.text.value, textBody);
+      assert.equal(draft.bodyValues.html.value, htmlBody);
+    });
+  }
+
+  it('appends the identity signature to both bodies when FASTMAIL_AUTO_SIGNATURE is 1', async () => {
     const makeReq = stubSend(client);
 
     await client.sendEmail({
@@ -1438,11 +1469,24 @@ describe('sendEmail identity signature', () => {
 });
 
 describe('createDraft identity signature', () => {
+  enableAutoSignatureForTests();
   let client: JmapClient;
 
   beforeEach(() => {
     client = makeClient();
     mock.method(client, 'getIdentities', async () => [SIGNED_IDENTITY]);
+  });
+
+  it('leaves the draft body untouched by default', async () => {
+    delete process.env.FASTMAIL_AUTO_SIGNATURE;
+    const makeReq = mock.method(client, 'makeRequest', async () => ({
+      methodResponses: [['Email/set', { created: { draft: { id: 'draft-9' } } }, 'createDraft']],
+    }));
+
+    await client.createDraft({ textBody: 'Hello' });
+
+    const draft = makeReq.mock.calls[0].arguments[0].methodCalls[0][1].create.draft;
+    assert.equal(draft.bodyValues.text.value, 'Hello');
   });
 
   it('signs a draft, so reply_email with send=false is signed too', async () => {
@@ -1458,6 +1502,7 @@ describe('createDraft identity signature', () => {
 });
 
 describe('updateDraft identity signature', () => {
+  enableAutoSignatureForTests();
   let client: JmapClient;
 
   beforeEach(() => {
@@ -1485,6 +1530,17 @@ describe('updateDraft identity signature', () => {
     assert.ok(createCall, 'Expected an Email/set call creating the replacement draft');
     return createCall[1].create.draft;
   }
+
+  it('leaves replaced bodies untouched by default', async () => {
+    delete process.env.FASTMAIL_AUTO_SIGNATURE;
+    const makeReq = stubEdit(client, { ...EXISTING_DRAFT, from: [{ email: 'hello@example.com' }] });
+
+    await client.updateDraft('draft-1', { textBody: 'Rewritten', htmlBody: '<p>Rewritten</p>' });
+
+    const draft = createdDraft(makeReq);
+    assert.equal(draft.bodyValues.text.value, 'Rewritten');
+    assert.equal(draft.bodyValues.html.value, '<p>Rewritten</p>');
+  });
 
   it('re-signs a replaced body', async () => {
     const makeReq = stubEdit(client, { ...EXISTING_DRAFT, from: [{ email: 'hello@example.com' }] });
