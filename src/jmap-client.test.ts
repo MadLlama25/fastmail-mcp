@@ -1467,11 +1467,23 @@ describe('updateDraft identity signature', () => {
 
   function stubEdit(c: JmapClient, existing: unknown) {
     return mock.method(c, 'makeRequest', async (req: JmapRequest) => {
-      if (req.methodCalls[0][0] === 'Email/get') {
-        return { methodResponses: [['Email/get', { list: [existing] }, 'getEmail']] };
+      const [method, args] = req.methodCalls[0];
+      if (method === 'Email/get') {
+        return { methodResponses: [['Email/get', { state: 'state-before', list: [existing] }, 'getEmail']] };
       }
-      return { methodResponses: [['Email/set', { created: { draft: { id: 'draft-2' } }, destroyed: ['draft-1'] }, 'updateDraft']] };
+      if (args.destroy) {
+        return { methodResponses: [['Email/set', { destroyed: ['draft-1'] }, 'removeOriginalDraft']] };
+      }
+      return { methodResponses: [['Email/set', { newState: 'state-created', created: { draft: { id: 'draft-2' } } }, 'updateDraft']] };
     });
+  }
+
+  function createdDraft(makeReq: ReturnType<typeof stubEdit>) {
+    const createCall = makeReq.mock.calls
+      .flatMap(call => call.arguments[0].methodCalls)
+      .find(([method, args]) => method === 'Email/set' && args.create?.draft);
+    assert.ok(createCall, 'Expected an Email/set call creating the replacement draft');
+    return createCall[1].create.draft;
   }
 
   it('re-signs a replaced body', async () => {
@@ -1479,7 +1491,7 @@ describe('updateDraft identity signature', () => {
 
     await client.updateDraft('draft-1', { textBody: 'Rewritten' });
 
-    const draft = makeReq.mock.calls[1].arguments[0].methodCalls[0][1].create.draft;
+    const draft = createdDraft(makeReq);
     assert.equal(draft.bodyValues.text.value, `Rewritten\n\n${SIGNED_IDENTITY.textSignature}`);
   });
 
@@ -1494,7 +1506,7 @@ describe('updateDraft identity signature', () => {
 
     await client.updateDraft('draft-1', { subject: 'New subject' });
 
-    const draft = makeReq.mock.calls[1].arguments[0].methodCalls[0][1].create.draft;
+    const draft = createdDraft(makeReq);
     assert.equal(draft.bodyValues.text.value, signedBody);
   });
 });

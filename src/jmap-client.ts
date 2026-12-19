@@ -532,13 +532,22 @@ export class JmapClient {
   private async resolveSender(from?: string): Promise<{
     from: { email: string; name?: string };
     identityId?: string;
+    textSignature?: string;
+    htmlSignature?: string;
   }> {
     const identities = await this.getIdentities();
     if (!identities?.length) throw new Error('No sending identities found');
     const identity = from
       ? identities.find(id => matchesIdentity(id.email, from))
       : identities.find(id => id.mayDelete === false) || identities[0];
-    if (identity) return { from: { name: identity.name, email: from || identity.email }, identityId: identity.id };
+    if (identity) {
+      return {
+        from: { name: identity.name, email: from || identity.email },
+        identityId: identity.id,
+        textSignature: identity.textSignature,
+        htmlSignature: identity.htmlSignature,
+      };
+    }
 
     const session = await this.getSession();
     if (!session.capabilities[MASKED_EMAIL_CAPABILITY]
@@ -630,7 +639,7 @@ export class JmapClient {
     // never be turned into a signature-only message.
     const { textBody, htmlBody } = applyIdentitySignature(
       { textBody: email.textBody, htmlBody: email.htmlBody },
-      selectedIdentity,
+      sender,
     );
 
     const initialMailboxIds: Record<string, boolean> = {};
@@ -758,7 +767,7 @@ export class JmapClient {
     // mail, and reply_email routes through here when send=false.
     const { textBody, htmlBody } = applyIdentitySignature(
       { textBody: email.textBody, htmlBody: email.htmlBody },
-      selectedIdentity,
+      sender,
     );
 
     // Resolve drafts mailbox
@@ -910,10 +919,10 @@ export class JmapClient {
     // an unrelated edit (subject only, say) never rewrites body content. Appending
     // is idempotent, so a caller replaying an already-signed body stays single-signed.
     const textBodyValue = updates.textBody !== undefined
-      ? appendTextSignature(updates.textBody, selectedIdentity.textSignature)
+      ? appendTextSignature(updates.textBody, sender.textSignature)
       : existingTextValue;
     const htmlBodyValue = updates.htmlBody !== undefined
-      ? appendHtmlSignature(updates.htmlBody, selectedIdentity.htmlSignature)
+      ? appendHtmlSignature(updates.htmlBody, sender.htmlSignature)
       : existingHtmlValue;
 
     const emailObject: any = {
