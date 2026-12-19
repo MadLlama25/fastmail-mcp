@@ -366,26 +366,36 @@ Uploads respect the server's `maxSizeUpload` (~50 MB on Fastmail). Editing a dra
 
 ### Identity signatures
 
-Automatic signatures are disabled by default. To enable them, set `FASTMAIL_AUTO_SIGNATURE=1`
-in the server's environment.
+Automatic signatures are disabled by default. To enable them, set `FASTMAIL_AUTO_SIGNATURE`
+to `1`, `true`, `yes`, or `on` in the server's environment.
 
-When enabled, `send_email`, `reply_email`, `create_draft`, and `edit_draft` append the sending
-identity's signature, matching the Fastmail web client. The signature comes from the JMAP
-identity that was resolved for the message (`textSignature` / `htmlSignature`, RFC 8621 §6.1),
-so it follows the `from` address — including wildcard identities such as `*@example.com`.
+The descriptions of `send_email`, `reply_email`, `create_draft`, and `edit_draft` explicitly
+state whether automatic signatures are enabled or disabled. When enabled, the server adds a
+signature only if the resolved sending JMAP identity (RFC 8621 §6.1) has a nonblank signature
+configured for that body part's format.
+
+An exact identity match for `from` takes priority over a wildcard such as `*@example.com`,
+even when the exact identity has no signature.
 
 - Each body part is signed with its matching signature: `textBody` gets `textSignature`,
   `htmlBody` gets `htmlSignature`. A part you did not supply is never created, so a plain-text
-  message stays plain text.
-- When a message contains a quoted original (lines starting with `>`, an `On ... wrote:`
-  attribution, or an HTML `<blockquote>`), the signature goes above the quote, just as it
-  does in the Fastmail web client.
+  message stays plain text. Blank or whitespace-only `htmlBody` values are preserved.
+- In a full HTML document, the signature goes before the closing `</body>` tag, or before
+  `</html>` if there is no closing `</body>`.
+- For common quoted replies (lines starting with `>`, an `On ... wrote:`
+  attribution, or an HTML `<blockquote>`), the server tries to place the signature above
+  the quote. Other quote formats may go unrecognized.
 - Identities with no signature configured are left alone. Fastmail stores placeholders (`"\n"`,
   `<div><br></div>`) for these, and appending them would add nothing but whitespace.
-- Appending is idempotent: a body that already ends with the signature is not signed twice, so
-  editing a draft or replaying a body the server returned stays single-signed.
-- `edit_draft` re-signs only the body you replace. An edit that leaves a body alone (changing
-  just the subject, say) carries that body over untouched.
+- Replaying a simple body with the same signature at the insertion point avoids a duplicate.
+  Edited signatures or complex formatting may still result in duplicates.
+- With automatic signatures enabled, changing the `from` address in `edit_draft` (including
+  switching to a Masked Email address) requires explicitly replacing every existing body
+  format. If any is omitted, the edit fails before any writes. Remove the old signature from
+  both `textBody` and `htmlBody` when supplying them. The server does not strip it.
+- If the address stays the same, `edit_draft` signs only the parts you replace and preserves
+  omitted parts. With automatic signatures disabled, omitted parts are preserved even when
+  the address changes.
 - `send_draft` does not sign — it submits an already-composed draft as-is.
 
 To change what is appended, edit the signature on the identity in Fastmail

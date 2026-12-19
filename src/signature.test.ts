@@ -68,6 +68,18 @@ describe('hasHtmlSignature', () => {
 });
 
 describe('appendTextSignature', () => {
+  it('signs the reply when quoted history ends with the same signature', () => {
+    const quote = '> Original\n> Sam';
+    const signed = `Reply\n\nSam\n\n${quote}`;
+    assert.equal(appendTextSignature(`Reply\n\n${quote}`, 'Sam'), signed);
+    assert.equal(appendTextSignature(signed, 'Sam'), signed);
+  });
+
+  it('preserves an existing single-line signature below the quote', () => {
+    const signed = 'Reply\n\n> Original\n\nSam\n';
+    assert.equal(appendTextSignature(signed, 'Sam'), signed);
+  });
+
   it('signs above the first quoted line and preserves the entire quote', () => {
     const quote = '  > First line\r\n> Second line  \r\n';
     assert.equal(appendTextSignature(`Reply  \r\n\r\n${quote}`, 'Sam'), `Reply\n\nSam\n\n${quote}`);
@@ -76,6 +88,13 @@ describe('appendTextSignature', () => {
   it('signs above an attribution before any quoted lines', () => {
     const quote = 'On Mon, 1 Jan 2024 at 10:00 Alex wrote:\n> Original';
     assert.equal(appendTextSignature(`Reply\n${quote}`, 'Sam'), `Reply\n\nSam\n\n${quote}`);
+  });
+
+  it('signs above an attribution when unprefixed history ends with the same signature', () => {
+    const quote = 'On Monday Alex wrote:\nOriginal\n\nSam';
+    const signed = `Reply\n\nSam\n\n${quote}`;
+    assert.equal(appendTextSignature(`Reply\n\n${quote}`, 'Sam'), signed);
+    assert.equal(appendTextSignature(signed, 'Sam'), signed);
   });
 
   it('recognises an indented attribution without a colon', () => {
@@ -112,6 +131,14 @@ describe('appendTextSignature', () => {
     assert.equal(appendTextSignature(once, TEXT_SIG), once);
   });
 
+  it('preserves a multiline signature replayed with CRLF at the end or above a quote', () => {
+    const signature = 'Sam\nSupport';
+    for (const body of ['Reply', 'Reply\n\n> Original  \n']) {
+      const signed = appendTextSignature(body, signature).replace(/\n/g, '\r\n');
+      assert.equal(appendTextSignature(signed, signature), signed);
+    }
+  });
+
   it('treats a trailing-whitespace variant as already signed', () => {
     const signed = `Hello.\n\n${TEXT_SIG.trimEnd()}`;
     assert.equal(appendTextSignature(signed, TEXT_SIG), signed);
@@ -128,6 +155,36 @@ describe('appendTextSignature', () => {
 });
 
 describe('appendHtmlSignature', () => {
+  it('leaves whitespace-only bodies untouched', () => {
+    const body = ' \t\r\n ';
+    assert.equal(appendHtmlSignature(body, HTML_SIG), body);
+  });
+
+  it('signs before the closing body tag regardless of case and preserves replay', () => {
+    const reply = '<html><body><p>Reply</p>';
+    for (const end of ['</body></html>', '</BoDy></html>']) {
+      const signed = reply + HTML_SIG + end;
+      assert.equal(appendHtmlSignature(reply + end, HTML_SIG), signed);
+      assert.equal(appendHtmlSignature(signed, HTML_SIG), signed);
+    }
+  });
+
+  it('signs before quoted history in a full document and preserves replay', () => {
+    const reply = '<html><body><p>Reply</p>';
+    const history = '<blockquote>Original</blockquote></body></html>';
+    const signed = reply + HTML_SIG + history;
+    assert.equal(appendHtmlSignature(reply + history, HTML_SIG), signed);
+    assert.equal(appendHtmlSignature(signed, HTML_SIG), signed);
+  });
+
+  it('signs the reply even when the quoted original is already signed', () => {
+    const reply = '<p>Reply</p>';
+    const quote = `<blockquote><p>Original</p>${HTML_SIG}</blockquote>`;
+    const signed = reply + HTML_SIG + quote;
+    assert.equal(appendHtmlSignature(reply + quote, HTML_SIG), signed);
+    assert.equal(appendHtmlSignature(signed, HTML_SIG), signed);
+  });
+
   it('signs immediately before the first blockquote, preserving surrounding markup', () => {
     const reply = '<p>Reply</p>\n';
     const quote = '<BLOCKQUOTE type="cite">First</BLOCKQUOTE><blockquote>Second</blockquote>\n';

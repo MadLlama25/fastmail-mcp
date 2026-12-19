@@ -537,7 +537,8 @@ export class JmapClient {
     const identities = await this.getIdentities();
     if (!identities?.length) throw new Error('No sending identities found');
     const identity = from
-      ? identities.find(id => matchesIdentity(id.email, from))
+      ? identities.find(id => id.email.toLowerCase() === from.toLowerCase())
+        || identities.find(id => matchesIdentity(id.email, from))
       : identities.find(id => id.mayDelete === false) || identities[0];
     if (identity) {
       return {
@@ -875,7 +876,23 @@ export class JmapClient {
       throw new Error('Draft update requires the Email/get state; original draft was not changed');
     }
 
-    const sender = await this.resolveSender(updates.from || existingEmail.from?.[0]?.email);
+    const previousFrom = existingEmail.from?.[0]?.email;
+    const sender = await this.resolveSender(updates.from || previousFrom);
+
+    // Require replacement of every existing MIME body part when changing senders.
+    // A masked sender can obscure the previous identity, and stale or edited signatures
+    // may no longer match its configured signature exactly.
+    if (autoSignatureEnabled() && sender.from.email.toLowerCase() !== previousFrom?.toLowerCase()) {
+      const missing: string[] = [];
+      for (const [field, type] of [['textBody', 'text/plain'], ['htmlBody', 'text/html']] as const) {
+        if (typeof updates[field] !== 'string' && existingEmail[field]?.some((part: any) => part.type === type)) {
+          missing.push(field);
+        }
+      }
+      if (missing.length) {
+        throw new Error(`To change the sender, explicitly replace ${missing.join(' and ')} and remove any previous personal signature. The original draft was not changed.`);
+      }
+    }
 
     // Extract existing body values by MIME type, keyed into bodyValues by partId.
     //

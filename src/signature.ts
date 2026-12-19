@@ -46,7 +46,13 @@ export function hasHtmlSignature(signature?: string | null): boolean {
 
 // Keep whitespace matching on one line so blank lines before a quote stay out of it.
 const TEXT_QUOTE_START = /^[^\S\r\n]*(?:>|On\b.*\bwrote:?[^\S\r\n]*$)/m;
-const HTML_QUOTE_START = /<blockquote(?=[\s/>])/i;
+const HTML_SIGNATURE_BOUNDARY = /<blockquote(?=[\s/>])|<\/(?:body|html)\s*>/i;
+
+function endsWithTextSignature(text: string, signature: string): boolean {
+  const normalizedText = text.replace(/\r\n?/g, '\n');
+  const sig = signature.trimEnd().replace(/\r\n?/g, '\n');
+  return normalizedText === sig || normalizedText.endsWith(`\n${sig}`);
+}
 
 /**
  * Sign before the first quote or at the end, with a blank line between sections.
@@ -58,32 +64,31 @@ export function appendTextSignature(body: string, signature?: string | null): st
   const trimmed = body.trimEnd();
   if (!trimmed || !hasTextSignature(signature)) return body;
   const sig = signature as string;
-  if (trimmed.endsWith(sig.trimEnd())) return body;
-
   const quote = body.search(TEXT_QUOTE_START);
+  const reply = quote === -1 ? trimmed : body.slice(0, quote).trimEnd();
+  if (endsWithTextSignature(reply, sig)) return body;
   if (quote === -1) return `${trimmed}\n\n${sig}`;
 
-  const reply = body.slice(0, quote).trimEnd();
-  if (reply.endsWith(sig.trimEnd())) return body;
+  if (/^[^\S\r\n]*>/m.test(body) && endsWithTextSignature(trimmed, sig)) return body;
   return `${reply}\n\n${sig}\n\n${body.slice(quote)}`;
 }
 
 /**
- * Sign before the first blockquote or at the end. Fastmail stores signatures
- * as leading block elements, which already break the line.
+ * Sign before the first blockquote, closing body or html tag, or at the end.
+ * Fastmail stores signatures as leading block elements, which already break the line.
  */
 export function appendHtmlSignature(body: string, signature?: string | null): string {
-  if (!body || !hasHtmlSignature(signature)) return body;
-  const sig = signature as string;
   const trimmed = body.trimEnd();
+  if (!trimmed || !hasHtmlSignature(signature)) return body;
+  const sig = signature as string;
   if (trimmed.endsWith(sig.trimEnd())) return body;
 
-  const quote = body.search(HTML_QUOTE_START);
-  if (quote === -1) return `${trimmed}${sig}`;
+  const boundary = body.search(HTML_SIGNATURE_BOUNDARY);
+  if (boundary === -1) return `${trimmed}${sig}`;
 
-  const reply = body.slice(0, quote);
+  const reply = body.slice(0, boundary);
   if (reply.trimEnd().endsWith(sig.trimEnd())) return body;
-  return `${reply}${sig}${body.slice(quote)}`;
+  return `${reply}${sig}${body.slice(boundary)}`;
 }
 
 /** The subset of a JMAP Identity this module reads. */

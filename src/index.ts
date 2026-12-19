@@ -13,6 +13,7 @@ import { ContactsCalendarClient } from './contacts-calendar.js';
 import { CalDAVCalendarClient } from './caldav-client.js';
 import { WebDAVFilesClient, filesAvailabilitySection } from './webdav-files-client.js';
 import { validateHttpsUrl } from './url-validation.js';
+import { autoSignatureEnabled } from './signature.js';
 import { coerceRecipients, coerceStringArray, coerceBool, redactBearerTokens, registerSecret } from './coerce.js';
 import { pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
@@ -197,6 +198,13 @@ function formatQueryResult(result: QueryResult): string {
 }
 
 server.setRequestHandler(ListToolsRequestSchema, async () => {
+  const signaturesEnabled = autoSignatureEnabled();
+  const signatureNote = signaturesEnabled
+    ? ' Automatic signatures are enabled (FASTMAIL_AUTO_SIGNATURE). The sending identity\'s configured signature is appended only if nonblank for the body part\'s format. Avoid duplicate sign-offs in signed parts.'
+    : ' Automatic signatures are disabled (FASTMAIL_AUTO_SIGNATURE).';
+  const editSignatureNote = signaturesEnabled
+    ? ' Only replaced body parts are signed. When changing the sender, replace every existing body part to avoid retaining old signatures.'
+    : '';
   return {
     tools: [
       {
@@ -335,7 +343,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: 'send_email',
-        description: 'Send an email. An owned, active Masked Email from address without a matching sending identity creates a persistent sending identity before submission. When automatic signatures are enabled (FASTMAIL_AUTO_SIGNATURE), the sending identity\'s configured signature is appended to the message body — do not add a duplicate sign-off.',
+        description: 'Send an email. An owned, active Masked Email from address without a matching sending identity creates a persistent sending identity before submission.' + signatureNote,
         inputSchema: {
           type: 'object',
           properties: {
@@ -412,7 +420,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: 'reply_email',
-        description: 'Reply to an existing email with proper threading headers (In-Reply-To, References). Automatically fetches the original email to build the reply chain. By default sends immediately; set send=false to save as a draft instead. Sending from an owned, active Masked Email may create a persistent sending identity; saving a draft does not. When automatic signatures are enabled (FASTMAIL_AUTO_SIGNATURE), the sending identity\'s configured signature is appended to the reply body — do not add a duplicate sign-off.',
+        description: 'Reply to an existing email with proper threading headers (In-Reply-To, References). Automatically fetches the original email to build the reply chain. By default sends immediately; set send=false to save as a draft instead. Sending from an owned, active Masked Email may create a persistent sending identity; saving a draft does not.' + signatureNote,
         inputSchema: {
           type: 'object',
           properties: {
@@ -477,7 +485,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: 'create_draft',
-        description: 'Create an email draft without sending it. Supports threading headers for replies. IMPORTANT: each call creates a new draft — do not call twice for the same message. When automatic signatures are enabled (FASTMAIL_AUTO_SIGNATURE), the sending identity\'s configured signature is appended to the draft body — do not add a duplicate sign-off.',
+        description: 'Create an email draft without sending it. Supports threading headers for replies. IMPORTANT: each call creates a new draft — do not call twice for the same message.' + signatureNote,
         inputSchema: {
           type: 'object',
           properties: {
@@ -551,7 +559,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: 'edit_draft',
-        description: 'Edit an existing draft email by saving a replacement before deleting the original. Only fields you provide will be changed; others are preserved. Concurrent changes can leave both drafts. If cleanup fails, the error includes the saved replacement ID: inspect both drafts instead of automatically repeating the edit. When automatic signatures are enabled (FASTMAIL_AUTO_SIGNATURE), the sending identity\'s configured signature is appended only to draft body parts you replace — do not add a duplicate sign-off.',
+        description: 'Edit an existing draft email by saving a replacement before deleting the original. Only fields you provide will be changed; others are preserved. Concurrent changes can leave both drafts. If cleanup fails, the error includes the saved replacement ID: inspect both drafts instead of automatically repeating the edit.' + signatureNote + editSignatureNote,
         inputSchema: {
           type: 'object',
           properties: {

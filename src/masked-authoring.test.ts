@@ -116,6 +116,28 @@ describe('masked authoring through MCP tools', () => {
     });
   });
 
+  it('reports the current automatic signature setting on all composing tools', async () => {
+    const saved = process.env.FASTMAIL_AUTO_SIGNATURE;
+    try {
+      for (const enabled of [false, true, false]) {
+        process.env.FASTMAIL_AUTO_SIGNATURE = String(enabled);
+        const { tools } = await client.listTools();
+        for (const name of ['send_email', 'reply_email', 'create_draft', 'edit_draft']) {
+          const description = tools.find(tool => tool.name === name)?.description ?? '';
+          const context = `${name} with FASTMAIL_AUTO_SIGNATURE=${enabled}`;
+          assert.match(description, /signature/i, context);
+          assert.match(description, enabled ? /\benabled\b/i : /\bdisabled\b/i, context);
+          assert.doesNotMatch(description, enabled ? /\bdisabled\b/i : /\benabled\b/i, context);
+          assert.doesNotMatch(description, /\b(?:if|when)\b[^.,]*signature[^.,]*\b(?:enabled|disabled)\b/i, context);
+          if (enabled) assert.match(description, /\bconfigured\b|\bhas a signature\b/i, context);
+        }
+      }
+    } finally {
+      if (saved === undefined) delete process.env.FASTMAIL_AUTO_SIGNATURE;
+      else process.env.FASTMAIL_AUTO_SIGNATURE = saved;
+    }
+  });
+
   it('creates and edits a draft from an owned mask without using the primary identity name', async () => {
     await client.callTool({ name: 'create_draft', arguments: {
       from: MASK, to: ['recipient@example.com'], subject: 'Request', textBody: 'Draft body',
@@ -160,8 +182,10 @@ describe('masked authoring through MCP tools', () => {
   it('allows an owned disabled mask and an explicit switch to it when editing', async () => {
     masks[0].state = 'disabled';
     await client.callTool({ name: 'create_draft', arguments: { subject: 'Draft', textBody: 'Body' } });
-    await client.callTool({ name: 'edit_draft', arguments: { emailId: 'draft-1', from: MASK } });
-    assert.deepEqual(emails.get('draft-2').from, [{ email: MASK }]);
+    await client.callTool({ name: 'edit_draft', arguments: { emailId: 'draft-1', from: MASK, textBody: 'Updated body' } });
+    const draft = emails.get('draft-2');
+    assert.deepEqual(draft.from, [{ email: MASK }]);
+    assert.equal(draft.bodyValues[draft.textBody[0].partId].value, 'Updated body');
   });
 
   for (const failure of ['unowned', 'deleted', 'pending', 'unavailable', 'malformed']) {
