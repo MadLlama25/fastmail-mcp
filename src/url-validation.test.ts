@@ -91,6 +91,19 @@ describe('validateFastmailUrl (default policy)', () => {
     );
   });
 
+  // Credentials belong in the Authorization header, never in a URL that may
+  // end up in logs or error messages — reject userinfo even on an allowed host.
+  it('rejects embedded credentials on an allowlisted host', () => {
+    assert.throws(
+      () => validateFastmailUrl('https://user:pass@api.fastmail.com/jmap/api/', 'baseUrl'),
+      /must not embed credentials/,
+    );
+    assert.throws(
+      () => validateFastmailUrl('https://user:pass@api.fastmail.com/jmap/api/', 'baseUrl', true),
+      /must not embed credentials/,
+    );
+  });
+
   // A trailing dot (absolute DNS form) is a distinct hostname and must fail
   // closed rather than sneak past the anchored regex.
   it('rejects a trailing-dot variant of an allowed host', () => {

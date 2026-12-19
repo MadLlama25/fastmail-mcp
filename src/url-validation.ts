@@ -50,6 +50,11 @@ export function validateFastmailUrl(input: string, fieldName: string, allowUnsaf
       `Plain HTTP is rejected because the bearer token would be sent in cleartext.`,
     );
   }
+  if (parsed.username || parsed.password) {
+    throw new Error(
+      `${fieldName} must not embed credentials in the URL; use FASTMAIL_API_TOKEN for authentication.`,
+    );
+  }
   if (!allowUnsafe && !isAllowedFastmailHost(parsed.hostname)) {
     throw new Error(
       `${fieldName} host '${parsed.hostname}' is not in the Fastmail allowlist ` +
