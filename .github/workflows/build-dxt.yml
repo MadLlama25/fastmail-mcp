@@ -30,6 +30,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Public repo read only; keep the job token out of .git/config.
+          persist-credentials: false
 
       # Release when the run is for a version that has no tag yet: either a
       # pushed v* tag (including a manual create-tag.yml + dispatch flow), or a
@@ -71,6 +74,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Do not persist the write-scoped token into .git/config while
+          # dependency install scripts, tsc, tests, and npx run below. The
+          # token is supplied only to the tag-push and release steps.
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -136,10 +144,12 @@ jobs:
       - name: Tag the release commit
         if: startsWith(github.ref, 'refs/heads/')
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           git tag "$TAG"
-          git push origin "refs/tags/$TAG"
+          git -c credential.helper='!gh auth git-credential' push origin "refs/tags/$TAG"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
