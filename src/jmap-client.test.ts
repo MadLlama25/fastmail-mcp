@@ -1430,6 +1430,20 @@ describe('sendEmail identity signature', () => {
     assert.equal(draft.bodyValues.html.value, `<div>Hello</div>${SIGNED_IDENTITY.htmlSignature}`);
   });
 
+  it('places the signature above the quoted original in the draft sent by sendEmail', async () => {
+    const makeReq = stubSend(client);
+
+    await client.sendEmail({
+      to: ['bob@example.com'],
+      subject: 'Re: Meeting',
+      textBody: 'Yes.\n\n> Does Monday work?',
+    });
+
+    const draft = makeReq.mock.calls[0].arguments[0].methodCalls[0][1].create.draft;
+    assert.equal(draft.bodyValues.text.value, `Yes.\n\n${SIGNED_IDENTITY.textSignature}\n\n> Does Monday work?`);
+    assert.equal(draft.bodyValues.html, undefined);
+  });
+
   it('keeps a text-only message text-only', async () => {
     const makeReq = stubSend(client);
 

@@ -68,6 +68,37 @@ describe('hasHtmlSignature', () => {
 });
 
 describe('appendTextSignature', () => {
+  it('signs above the first quoted line and preserves the entire quote', () => {
+    const quote = '  > First line\r\n> Second line  \r\n';
+    assert.equal(appendTextSignature(`Reply  \r\n\r\n${quote}`, 'Sam'), `Reply\n\nSam\n\n${quote}`);
+  });
+
+  it('signs above an attribution before any quoted lines', () => {
+    const quote = 'On Mon, 1 Jan 2024 at 10:00 Alex wrote:\n> Original';
+    assert.equal(appendTextSignature(`Reply\n${quote}`, 'Sam'), `Reply\n\nSam\n\n${quote}`);
+  });
+
+  it('recognises an indented attribution without a colon', () => {
+    const quote = '  On Monday Alex wrote  \nOriginal';
+    assert.equal(appendTextSignature(`Reply\n${quote}`, 'Sam'), `Reply\n\nSam\n\n${quote}`);
+  });
+
+  it('appends at the end when quote markers only appear within a line', () => {
+    const body = 'On Monday I wrote: 3 > 2.\nThanks.  ';
+    assert.equal(appendTextSignature(body, 'Sam'), `${body.trimEnd()}\n\nSam`);
+  });
+
+  it('leaves a reply signed above the quote or at the end unchanged', () => {
+    const above = `Edited reply\n\n${TEXT_SIG.trimEnd()}\n\n> Original\n`;
+    const below = `Reply\n\n> Original\n\n${TEXT_SIG}`;
+    assert.equal(appendTextSignature(above, TEXT_SIG), above);
+    assert.equal(appendTextSignature(below, TEXT_SIG), below);
+  });
+
+  it('leaves empty and whitespace-only replies untouched', () => {
+    for (const body of ['', ' \t\n']) assert.equal(appendTextSignature(body, TEXT_SIG), body);
+  });
+
   it('separates body and signature by exactly one blank line', () => {
     assert.equal(appendTextSignature('Hello.', TEXT_SIG), `Hello.\n\n${TEXT_SIG}`);
   });
@@ -97,6 +128,21 @@ describe('appendTextSignature', () => {
 });
 
 describe('appendHtmlSignature', () => {
+  it('signs immediately before the first blockquote, preserving surrounding markup', () => {
+    const reply = '<p>Reply</p>\n';
+    const quote = '<BLOCKQUOTE type="cite">First</BLOCKQUOTE><blockquote>Second</blockquote>\n';
+    assert.equal(appendHtmlSignature(reply + quote, HTML_SIG), reply + HTML_SIG + quote);
+  });
+
+  it('appends at the trimmed end without a blockquote', () => {
+    assert.equal(appendHtmlSignature('<p>Reply</p>  \n', HTML_SIG), `<p>Reply</p>${HTML_SIG}`);
+  });
+
+  it('leaves a signature above a blockquote unchanged on replay', () => {
+    const signed = `<p>Edited reply</p>${HTML_SIG}\n<blockquote>Original</blockquote>`;
+    assert.equal(appendHtmlSignature(signed, HTML_SIG), signed);
+  });
+
   it('appends without inserting a separator', () => {
     assert.equal(appendHtmlSignature('<div>Hi</div>', HTML_SIG), `<div>Hi</div>${HTML_SIG}`);
   });

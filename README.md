@@ -377,6 +377,9 @@ so it follows the `from` address — including wildcard identities such as `*@ex
 - Each body part is signed with its matching signature: `textBody` gets `textSignature`,
   `htmlBody` gets `htmlSignature`. A part you did not supply is never created, so a plain-text
   message stays plain text.
+- When a message contains a quoted original (lines starting with `>`, an `On ... wrote:`
+  attribution, or an HTML `<blockquote>`), the signature goes above the quote, just as it
+  does in the Fastmail web client.
 - Identities with no signature configured are left alone. Fastmail stores placeholders (`"\n"`,
   `<div><br></div>`) for these, and appending them would add nothing but whitespace.
 - Appending is idempotent: a body that already ends with the signature is not signed twice, so

@@ -9,10 +9,8 @@
  * helpers let them apply that identity's signature to the body as well, instead of
  * discarding the fields and emitting unsigned mail.
  *
- * Appending is idempotent — a body that already ends with the signature is returned
- * unchanged (trailing whitespace ignored on both sides, since appending trims it).
- * That keeps re-signing safe when a draft is edited or a server-returned body is
- * replayed, rather than stacking a second copy.
+ * Replaying a draft preserves an existing signature at the end of the body or
+ * immediately above the quoted original, ignoring trailing whitespace.
  */
 
 export function autoSignatureEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -46,28 +44,46 @@ export function hasHtmlSignature(signature?: string | null): boolean {
   return signature.replace(/<[^>]*>/g, '').replace(HTML_SPACE_ENTITY, ' ').trim() !== '';
 }
 
+// Keep whitespace matching on one line so blank lines before a quote stay out of it.
+const TEXT_QUOTE_START = /^[^\S\r\n]*(?:>|On\b.*\bwrote:?[^\S\r\n]*$)/m;
+const HTML_QUOTE_START = /<blockquote(?=[\s/>])/i;
+
 /**
- * Append a text signature, separated from the body by one blank line.
+ * Sign before the first quote or at the end, with a blank line between sections.
  *
  * An empty body is returned untouched: the callers treat "" as "no such part", and
  * signing it would synthesise a body part the message never had.
  */
 export function appendTextSignature(body: string, signature?: string | null): string {
-  if (!body || !hasTextSignature(signature)) return body;
+  const trimmed = body.trimEnd();
+  if (!trimmed || !hasTextSignature(signature)) return body;
   const sig = signature as string;
-  if (body.trimEnd().endsWith(sig.trimEnd())) return body;
-  return `${body.trimEnd()}\n\n${sig}`;
+  if (trimmed.endsWith(sig.trimEnd())) return body;
+
+  const quote = body.search(TEXT_QUOTE_START);
+  if (quote === -1) return `${trimmed}\n\n${sig}`;
+
+  const reply = body.slice(0, quote).trimEnd();
+  if (reply.endsWith(sig.trimEnd())) return body;
+  return `${reply}\n\n${sig}\n\n${body.slice(quote)}`;
 }
 
 /**
- * Append an HTML signature. No separator is inserted — Fastmail stores signatures
+ * Sign before the first blockquote or at the end. Fastmail stores signatures
  * as leading block elements, which already break the line.
  */
 export function appendHtmlSignature(body: string, signature?: string | null): string {
   if (!body || !hasHtmlSignature(signature)) return body;
   const sig = signature as string;
-  if (body.trimEnd().endsWith(sig.trimEnd())) return body;
-  return `${body.trimEnd()}${sig}`;
+  const trimmed = body.trimEnd();
+  if (trimmed.endsWith(sig.trimEnd())) return body;
+
+  const quote = body.search(HTML_QUOTE_START);
+  if (quote === -1) return `${trimmed}${sig}`;
+
+  const reply = body.slice(0, quote);
+  if (reply.trimEnd().endsWith(sig.trimEnd())) return body;
+  return `${reply}${sig}${body.slice(quote)}`;
 }
 
 /** The subset of a JMAP Identity this module reads. */
