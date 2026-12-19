@@ -24,7 +24,8 @@
         "FASTMAIL_WEBDAV_URL": "${user_config.fastmail_webdav_url}",
         "FASTMAIL_WEBDAV_USERNAME": "${user_config.fastmail_webdav_username}",
         "FASTMAIL_WEBDAV_PASSWORD": "${user_config.fastmail_webdav_password}",
-        "FASTMAIL_AUTO_SIGNATURE": "${user_config.fastmail_auto_signature}"
+        "FASTMAIL_AUTO_SIGNATURE": "${user_config.fastmail_auto_signature}",
+        "FASTMAIL_REQUIRE_CONFIRM": "${user_config.fastmail_require_confirm}"
       }
     }
   },
@@ -78,6 +79,13 @@
       "title": "Automatic Email Signatures",
       "type": "boolean",
       "description": "Append each sending identity's configured signature to sent mail and newly saved drafts. Off by default.",
+      "default": false,
+      "required": false
+    },
+    "fastmail_require_confirm": {
+      "title": "Require Confirmation for High-Impact Actions",
+      "type": "boolean",
+      "description": "When enabled, send, delete, and overwrite tools require confirm: true. Recommended when the assistant processes untrusted email. Off by default.",
       "default": false,
       "required": false
     },
