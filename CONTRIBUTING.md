@@ -30,6 +30,21 @@ npm run scan:secrets
 The same scan runs in CI (`.github/workflows/secret-scan.yml`) on every push and
 pull request, so it catches anything the local hook missed.
 
+### Full-history scanning
+
+CI checks out the full git history (`fetch-depth: 0`) and also runs:
+
+```bash
+node scripts/scan-secrets.mjs --history
+```
+
+This scans every blob reachable from any ref plus commit messages, so a
+credential that was committed and later removed is still caught. Known-safe
+historical matches that cannot be edited (synthetic fixtures that predate the
+inline marker, or a revoked credential that remains in old commits) are listed
+by blob SHA + rule with a note in `.secret-scan-history-allowlist.json`. Never
+add a live credential to that file — revoke it and rewrite history instead.
+
 ### Test fixtures must be synthetic
 
 Never paste a real token, password, or personal email into a test — not even a

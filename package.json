@@ -13,7 +13,8 @@
     "start": "node dist/index.js",
     "prepare": "npm run build",
     "test": "tsx --test src/*.test.ts",
-    "scan:secrets": "node scripts/scan-secrets.mjs --all"
+    "scan:secrets": "node scripts/scan-secrets.mjs --all",
+    "scan:secrets:history": "node scripts/scan-secrets.mjs --history"
   },
   "engines": {
     "node": ">=20"
