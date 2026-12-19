@@ -1,4 +1,5 @@
 import { DAVClient, DAVCalendar, DAVCalendarObject } from 'tsdav';
+import { noRedirectFetch } from './safe-fetch.js';
 // rrule is used for RRULE expansion when detecting orphaned exception VEVENTs
 // during recurring event time changes. This allows selective pruning — only
 // exceptions whose RECURRENCE-ID no longer matches a valid occurrence are removed.
@@ -876,8 +877,12 @@ export function validateAttendeeEmail(email: string): void {
  * single-quote replacement matches Python icalendar/Outlook behavior.
  */
 export function quoteParamValue(value: string): string {
-  // Strip newlines to prevent iCal property injection via CN values
-  let cleaned = value.replace(/[\r\n]+/g, ' ');
+  // Strip newlines and remaining control characters to prevent iCal property
+  // injection via CN values (RFC 5545 QSAFE-CHAR excludes controls other than
+  // SP/HTAB).
+  let cleaned = value
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, ' ');
   // Replace literal double quotes with single quotes
   cleaned = cleaned.replace(/"/g, "'");
   // Quote if contains comma, semicolon, colon, or if the original had double quotes
@@ -1075,6 +1080,7 @@ export class CalDAVCalendarClient {
       },
       authMethod: 'Basic',
       defaultAccountType: 'caldav',
+      fetch: noRedirectFetch,
     });
 
     await this.client.login();
@@ -1411,8 +1417,11 @@ export class CalDAVCalendarClient {
               throw new Error('skip-pruning: sub-daily recurrence frequency');
             }
 
-            const orphanedDates: Date[] = [];
-            const validDates: Date[] = [];
+            // Pre-parse exception times so the work budget is checked before
+            // any rule.between() call. A coarse rule (DAILY/WEEKLY/MONTHLY/
+            // YEARLY) anchored far in the past with many exceptions still makes
+            // each between() iterate from DTSTART to the exception date.
+            const exceptionRecDates: Date[] = [];
             for (const excVevent of exceptions) {
               const recIdRaw = parseICalValue(excVevent, 'RECURRENCE-ID');
               if (!recIdRaw) continue;
@@ -1421,7 +1430,35 @@ export class CalDAVCalendarClient {
               // Parse naive datetimes as UTC to match rrule's naive-as-UTC
               // convention — new Date() would use the process's local TZ and
               // flag every valid exception as an orphan when TZ != UTC.
-              const recDate = parseICalDateAsUTC(recIdFormatted);
+              exceptionRecDates.push(parseICalDateAsUTC(recIdFormatted));
+            }
+
+            // Conservative occurrences-per-exception estimate: between()
+            // iterates forward from DTSTART, so budget the total across all
+            // exceptions and skip pruning when a hostile invitation would pin
+            // the CPU. Falling through leaves exceptions intact (no deletion).
+            const PRUNE_WORK_BUDGET = 50_000;
+            const dtstart = (rule as any).options?.dtstart as Date | undefined;
+            if (!dtstart || Number.isNaN(dtstart.getTime())) {
+              throw new Error('skip-pruning: recurrence start unavailable');
+            }
+            const intervalDays =
+              freq === RRule.YEARLY ? 365 :
+              freq === RRule.MONTHLY ? 28 :
+              freq === RRule.WEEKLY ? 7 :
+              1; // DAILY or unknown — most conservative (smallest interval)
+            let estimatedWork = 0;
+            for (const recDate of exceptionRecDates) {
+              const spanMs = Math.max(0, recDate.getTime() - dtstart.getTime());
+              estimatedWork += Math.max(1, Math.ceil(spanMs / (intervalDays * 86_400_000)));
+              if (estimatedWork > PRUNE_WORK_BUDGET) {
+                throw new Error('skip-pruning: recurrence work budget exceeded');
+              }
+            }
+
+            const orphanedDates: Date[] = [];
+            const validDates: Date[] = [];
+            for (const recDate of exceptionRecDates) {
               // Check if this recurrence-id still matches an occurrence
               const matches = rule.between(
                 new Date(recDate.getTime() - 1000),
@@ -1546,7 +1583,11 @@ export class CalDAVCalendarClient {
       // Add ORGANIZER if absent and participants are being added (RFC 5545 §3.8.4.1)
       if (fields.participants.length > 0 && !/^ORGANIZER[;:]/m.test(extractVEvent(data) || '')) {
         const caldavUsername = this.config.username;
-        if (!caldavUsername.includes('@')) {
+        // Same strict addr-spec validation as the create path: a username
+        // containing CR/LF, ';', or ':' would otherwise inject iCal lines.
+        try {
+          validateAttendeeEmail(caldavUsername);
+        } catch {
           throw new Error('Cannot add participants: CalDAV username is not an email address, required for ORGANIZER');
         }
         const displayName = resolveDisplayName(process.env.FASTMAIL_CALDAV_DISPLAY_NAME, caldavUsername);

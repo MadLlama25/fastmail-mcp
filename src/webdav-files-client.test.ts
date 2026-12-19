@@ -88,6 +88,7 @@ describe('WebDAVFilesClient.uploadBuffer', () => {
     assert.equal(call.url, 'https://files.example.com/dav/sub%20dir/r%C3%A4port.pdf');
     assert.equal(call.headers['If-None-Match'], '*');
     assert.equal(call.headers['Content-Type'], 'application/pdf');
+    assert.equal(typeof call.fetch, 'function', 'must route uploads through noRedirectFetch');
     assert.ok(call.headers['authorization'] || call.headers['Authorization'], 'must send Basic auth header');
     assert.deepEqual(result, { savedPath: 'sub dir/räport.pdf', host: 'files.example.com', bytes: 4, contentType: 'application/pdf' });
   });
