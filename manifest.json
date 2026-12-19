@@ -1,7 +1,7 @@
 {
   "dxt_version": "0.1",
   "name": "fastmail-mcp",
-  "version": "1.15.0",
+  "version": "1.15.1",
   "description": "Unofficial MCP server for Fastmail API integration (not affiliated with or endorsed by Fastmail)",
   "author": {
     "name": "Jeremy Gill"
@@ -33,7 +33,7 @@
     "fastmail_api_token": {
       "title": "Fastmail API Token",
       "type": "string",
-      "description": "Fastmail API token (Settings → Privacy & Security → API tokens)",
+      "description": "Fastmail API token (Settings \u2192 Privacy & Security \u2192 API tokens)",
       "sensitive": true,
       "required": true
     },
