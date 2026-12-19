@@ -68,16 +68,20 @@ describe('masked authoring through MCP tools', () => {
             ? ['error', { type: 'forbidden' }, id]
             : [method, { accountId: 'account', list: masks }, id];
           case 'Email/get': return [method, {
+            state: 'fixture-state',
             list: args.ids.filter((emailId: string) => emails.has(emailId)).map((emailId: string) => {
               const stored = emails.get(emailId);
               return Object.fromEntries(args.properties.filter((key: string) => key in stored).map((key: string) => [key, stored[key]]));
             }),
           }, id];
           case 'Email/set': {
+            if (args.destroy) {
+              for (const oldId of args.destroy) emails.delete(oldId);
+              return [method, { destroyed: args.destroy, oldState: 'fixture-state', newState: 'fixture-state' }, id];
+            }
             const emailId = `draft-${++nextId}`;
             emails.set(emailId, { ...args.create.draft, id: emailId });
-            for (const oldId of args.destroy ?? []) emails.delete(oldId);
-            return [method, { created: { draft: { id: emailId } } }, id];
+            return [method, { created: { draft: { id: emailId } }, oldState: 'fixture-state', newState: 'fixture-state' }, id];
           }
           case 'EmailSubmission/set': return [method, { created: { submission: { id: 'submission' } } }, id];
           default: throw new Error(`Unexpected method: ${method}`);
