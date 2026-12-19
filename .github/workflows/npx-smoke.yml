@@ -37,8 +37,15 @@ jobs:
           # surface — prepare/tsc build, the files allowlist, and bin wiring.
           npm ci
           npm pack
-          TARBALL="$(ls fastmail-mcp-*.tgz)"
-          export HOME="$(mktemp -d)"
+          shopt -s nullglob
+          TARBALLS=(fastmail-mcp-*.tgz)
+          if [ "${#TARBALLS[@]}" -ne 1 ]; then
+            echo "expected exactly one packed tarball, found ${#TARBALLS[@]}" >&2
+            exit 1
+          fi
+          TARBALL="${TARBALLS[0]}"
+          HOME_DIR=$(mktemp -d)
+          export HOME="$HOME_DIR"
           REQ='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"npx-smoke","version":"0.0.0"}}}'
           # The server answers initialize and exits 0 when stdin closes; the
           # timeout is only a backstop against a hung process. Exit 124 means

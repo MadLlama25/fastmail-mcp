@@ -112,10 +112,17 @@ jobs:
       - name: Compute version and rename artifact
         shell: bash
         run: |
+          set -euo pipefail
           VERSION=$(node -p "require('./package.json').version")
-          FILE=$(ls -1 *.dxt | head -n1)
-          mv "$FILE" "fastmail-mcp-$VERSION.dxt"
-          echo "DXT_FILE=fastmail-mcp-$VERSION.dxt" >> $GITHUB_ENV
+          shopt -s nullglob
+          FILES=(*.dxt)
+          if [ "${#FILES[@]}" -ne 1 ]; then
+            echo "expected exactly one .dxt artifact, found ${#FILES[@]}" >&2
+            exit 1
+          fi
+          FILE="${FILES[0]}"
+          mv -- "$FILE" "fastmail-mcp-$VERSION.dxt"
+          echo "DXT_FILE=fastmail-mcp-$VERSION.dxt" >> "$GITHUB_ENV"
 
       - name: Boot-smoke the packed artifact
         shell: bash
