@@ -1003,6 +1003,41 @@ function nextDay(dateStr: string): string {
 }
 
 /**
+ * Ensure DTEND is after DTSTART on the resulting VEVENT, including when only
+ * one of start/end was supplied and the other comes from the existing event.
+ * Fastmail rejects an event whose DTEND <= DTSTART with 403 valid-calendar-data;
+ * catching it here gives the caller an actionable error before any write.
+ */
+function validateDateTimeOrder(icalData: string): void {
+  const vevent = extractVEvent(icalData);
+  if (!vevent) return;
+  const rawStart = parseICalValue(vevent, 'DTSTART');
+  const rawEnd = parseICalValue(vevent, 'DTEND');
+  if (!rawStart || !rawEnd) return; // DURATION-based event or incomplete pair
+  const startIso = formatICalDate(rawStart);
+  const endIso = formatICalDate(rawEnd);
+  if (!startIso || !endIso) return;
+  const startDateOnly = /^\d{4}-\d{2}-\d{2}$/.test(startIso);
+  const endDateOnly = /^\d{4}-\d{2}-\d{2}$/.test(endIso);
+  if (startDateOnly !== endDateOnly) return; // type mismatch handled elsewhere
+  if (startDateOnly) {
+    if (startIso >= endIso) {
+      throw new Error(`DTEND must occur after DTSTART (start ${startIso}, end ${endIso}).`);
+    }
+    return;
+  }
+  const start = parseICalDateAsUTC(startIso);
+  const end = parseICalDateAsUTC(endIso);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return;
+  if (end.getTime() <= start.getTime()) {
+    throw new Error(
+      `DTEND must occur after DTSTART (start ${startIso}, end ${endIso}). ` +
+      `When moving an event past its existing end, provide both start and end.`,
+    );
+  }
+}
+
+/**
  * Parse an ISO-ish date/datetime string in a fixed UTC frame.
  * Naive datetimes ("2026-03-20T09:30:00") are interpreted as UTC — matching
  * rrule's naive-as-UTC convention — instead of the process's local timezone,
@@ -1046,17 +1081,25 @@ export function normalizeMasterVEventFirst(icalData: string): string {
  * single Response or an array; treats a missing status as success (older tsdav
  * shapes) but fails loudly on any status outside 2xx.
  */
-function assertDavOk(resp: unknown, action: string): void {
+async function assertDavOk(resp: unknown, action: string): Promise<void> {
   const responses = Array.isArray(resp) ? resp : [resp];
   for (const r of responses) {
     const status = (r as any)?.status;
     const ok = (r as any)?.ok;
-    if (typeof status === 'number' && (status < 200 || status >= 300)) {
-      throw new Error(`Failed to ${action}: server returned ${status}${(r as any)?.statusText ? ' ' + (r as any).statusText : ''}`);
+    const statusBad = typeof status === 'number' && (status < 200 || status >= 300);
+    if (!statusBad && ok !== false) continue;
+    let detail = '';
+    try {
+      if (typeof (r as any)?.text === 'function') {
+        const body = await (r as any).text();
+        const m = String(body).match(/<(?:[A-Za-z0-9]+:)?responsedescription[^>]*>([\s\S]*?)<\/(?:[A-Za-z0-9]+:)?responsedescription>/i);
+        if (m && m[1].trim()) detail = ` — ${m[1].trim()}`;
+      }
+    } catch { /* body unavailable/consumed */ }
+    if (statusBad) {
+      throw new Error(`Failed to ${action}: server returned ${status}${(r as any)?.statusText ? ' ' + (r as any).statusText : ''}${detail}`);
     }
-    if (ok === false) {
-      throw new Error(`Failed to ${action}: server rejected the request`);
-    }
+    throw new Error(`Failed to ${action}: server rejected the request${detail}`);
   }
 }
 
@@ -1312,7 +1355,7 @@ export class CalDAVCalendarClient {
       filename: `${uid}.ics`,
       iCalString: ical,
     });
-    assertDavOk(createResp, 'create calendar event');
+    await assertDavOk(createResp, 'create calendar event');
 
     return uid;
   }
@@ -1541,6 +1584,10 @@ export class CalDAVCalendarClient {
     } else if (fields.start !== undefined && fields.end !== undefined) {
       validateDateConsistency(startIsDateOnly, endIsDateOnly, fields.start, fields.end);
     }
+    // Catch an updated start/end pair that leaves DTEND <= DTSTART (e.g. a
+    // start-only move past the existing end) before asking the server to store
+    // an invalid VEVENT.
+    validateDateTimeOrder(data);
 
     if (fields.location !== undefined) {
       const location = requireNonEmpty(fields.location, 'location');
@@ -1618,7 +1665,7 @@ export class CalDAVCalendarClient {
 
     obj.data = data;
     const updateResp = await client.updateCalendarObject({ calendarObject: obj });
-    assertDavOk(updateResp, 'update calendar event');
+    await assertDavOk(updateResp, 'update calendar event');
 
     return existingUid;
   }
@@ -1640,6 +1687,6 @@ export class CalDAVCalendarClient {
     }
 
     const deleteResp = await client.deleteCalendarObject({ calendarObject: obj });
-    assertDavOk(deleteResp, 'delete calendar event');
+    await assertDavOk(deleteResp, 'delete calendar event');
   }
 }

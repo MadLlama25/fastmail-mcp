@@ -1463,7 +1463,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
     const objects = [{ data: noAttendeeIcal, url: '/cal/solo.ics' }];
     const { client, mockDAVClient } = createMockedPatchClient(objects);
 
-    await client.updateCalendarEvent('solo@fm', { start: '2026-04-02T10:00:00Z' });
+    await client.updateCalendarEvent('solo@fm', { start: '2026-04-02T10:00:00Z', end: '2026-04-02T11:00:00Z' });
 
     const updatedData = mockDAVClient.updateCalendarObject.mock.calls[0].arguments[0].calendarObject.data;
     assert.ok(updatedData.includes('SEQUENCE:0'));
@@ -1616,7 +1616,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
     const objects = [{ data: allDayIcal, url: '/cal/allday.ics' }];
     const { client, mockDAVClient } = createMockedPatchClient(objects);
 
-    await client.updateCalendarEvent('allday@fm', { start: '2026-04-05' });
+    await client.updateCalendarEvent('allday@fm', { start: '2026-04-05', end: '2026-04-06' });
 
     const updatedData = mockDAVClient.updateCalendarObject.mock.calls[0].arguments[0].calendarObject.data;
     assert.ok(updatedData.includes('DTSTART;VALUE=DATE:20260405'));
@@ -1666,6 +1666,57 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
       () => client.updateCalendarEvent('evtbad2@fm', { end: 'garbage' }),
       /Invalid end date format/
     );
+  });
+
+  it('rejects a start-only update that would move DTSTART past the existing DTEND without writing', async () => {
+    // makeRichIcal: DTSTART 2026-04-01T10:00 Europe/Rome, DTEND 11:00.
+    // Moving start to 12:00 without an end would leave DTEND before DTSTART;
+    // Fastmail rejects that with 403, so we must fail locally before writing.
+    const ical = makeRichIcal('evtorder@fm');
+    const objects = [{ data: ical, url: '/cal/evtorder.ics' }];
+    const { client, mockDAVClient } = createMockedPatchClient(objects);
+
+    await assert.rejects(
+      () => client.updateCalendarEvent('evtorder@fm', { start: '2026-04-01T12:00:00' }),
+      /DTEND must occur after DTSTART/,
+    );
+    assert.equal(mockDAVClient.updateCalendarObject.mock.calls.length, 0);
+  });
+
+  it('allows a start-only update that stays before the existing DTEND', async () => {
+    const ical = makeRichIcal('evtorder2@fm');
+    const objects = [{ data: ical, url: '/cal/evtorder2.ics' }];
+    const { client, mockDAVClient } = createMockedPatchClient(objects);
+
+    await client.updateCalendarEvent('evtorder2@fm', { start: '2026-04-01T10:30:00' });
+    assert.equal(mockDAVClient.updateCalendarObject.mock.calls.length, 1);
+  });
+
+  it('accepts moving past the old end when a matching end is provided', async () => {
+    const ical = makeRichIcal('evtorder3@fm');
+    const objects = [{ data: ical, url: '/cal/evtorder3.ics' }];
+    const { client, mockDAVClient } = createMockedPatchClient(objects);
+
+    await client.updateCalendarEvent('evtorder3@fm', {
+      start: '2026-04-01T12:00:00',
+      end: '2026-04-01T13:00:00',
+    });
+    assert.equal(mockDAVClient.updateCalendarObject.mock.calls.length, 1);
+  });
+
+  it('rejects both start and end supplied in reverse order (datetime)', async () => {
+    const ical = makeRichIcal('evtorder4@fm');
+    const objects = [{ data: ical, url: '/cal/evtorder4.ics' }];
+    const { client, mockDAVClient } = createMockedPatchClient(objects);
+
+    await assert.rejects(
+      () => client.updateCalendarEvent('evtorder4@fm', {
+        start: '2026-04-01T13:00:00Z',
+        end: '2026-04-01T12:00:00Z',
+      }),
+      /DTEND must occur after DTSTART/,
+    );
+    assert.equal(mockDAVClient.updateCalendarObject.mock.calls.length, 0);
   });
 
   it('throws when adding participants with non-email CalDAV username', async () => {
@@ -1840,7 +1891,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent recurring events', () => {
     const ical = makeRecurringIcal([]); // No exceptions
     const { client, mockDAVClient } = createMockedRecurringClient(ical);
 
-    await client.updateCalendarEvent('recur@fm', { start: '2026-04-07T10:00:00Z' });
+    await client.updateCalendarEvent('recur@fm', { start: '2026-04-07T10:00:00Z', end: '2026-04-07T11:00:00Z' });
 
     assert.equal(mockDAVClient.updateCalendarObject.mock.calls.length, 1);
     const updatedData = mockDAVClient.updateCalendarObject.mock.calls[0].arguments[0].calendarObject.data;
@@ -1870,6 +1921,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent recurring events', () => {
     // the new Tuesday schedule
     await client.updateCalendarEvent('recur@fm', {
       start: '2026-04-07T10:00:00Z',
+      end: '2026-04-07T11:00:00Z',
       confirmRecurring: true,
     });
 
@@ -1908,6 +1960,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent recurring events', () => {
 
     await client.updateCalendarEvent('recur@fm', {
       start: '2026-04-07T10:00:00Z',
+      end: '2026-04-07T11:00:00Z',
       confirmRecurring: true,
     });
 
@@ -2224,7 +2277,7 @@ describe('Additional plan-required updateCalendarEvent tests', () => {
     const ical = makeRichIcal('seqstart@fm');
     const { client, mockDAVClient } = createMockedClient([{ data: ical, url: '/cal/seqstart.ics' }]);
 
-    await client.updateCalendarEvent('seqstart@fm', { start: '2026-04-02T10:00:00' });
+    await client.updateCalendarEvent('seqstart@fm', { start: '2026-04-02T10:00:00', end: '2026-04-02T11:00:00' });
 
     const updatedData = mockDAVClient.updateCalendarObject.mock.calls[0].arguments[0].calendarObject.data;
     assert.ok(updatedData.includes('SEQUENCE:3'));
@@ -2506,7 +2559,7 @@ describe('updateCalendarEvent — rrule DoS guard', () => {
     ].join('\r\n');
     const client = mockClient(ical);
     const started = Date.now();
-    await client.updateCalendarEvent('dos@fm', { start: '2026-01-01T10:00:00Z', confirmRecurring: true });
+    await client.updateCalendarEvent('dos@fm', { start: '2026-01-01T10:00:00Z', end: '2026-01-01T11:00:00Z', confirmRecurring: true });
     // Should return promptly, not spin. Generous bound to avoid flakiness.
     assert.ok(Date.now() - started < 3000, 'guard should prevent unbounded rrule expansion');
     const written = (client as any).client.updateCalendarObject.mock.calls[0].arguments[0].calendarObject.data;
@@ -2575,6 +2628,31 @@ describe('CalDAV write status checking (assertDavOk)', () => {
   it('succeeds on a 2xx status', async () => {
     const client = mockClientWithStatus(204);
     await client.updateCalendarEvent('s@fm', { title: 'X' });
+  });
+
+  it('includes the server responsedescription when a write is rejected', async () => {
+    const ical = [
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//t//t//EN',
+      'BEGIN:VEVENT', 'UID:s@fm', 'DTSTAMP:20260101T000000Z',
+      'DTSTART:20260101T090000Z', 'DTEND:20260101T093000Z', 'SUMMARY:S',
+      'END:VEVENT', 'END:VCALENDAR',
+    ].join('\r\n');
+    const client = new CalDAVCalendarClient({ username: 'test@fastmail.com', password: 'test' });
+    (client as any).client = {
+      login: mock.fn(async () => {}),
+      fetchCalendars: mock.fn(async () => [{ displayName: 'Personal', url: '/cal/personal/' }]),
+      fetchCalendarObjects: mock.fn(async () => [{ data: ical, url: '/cal/s.ics' }]),
+      updateCalendarObject: mock.fn(async () => ({
+        status: 403,
+        ok: false,
+        statusText: 'Forbidden',
+        text: async () => '<D:error xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><C:valid-calendar-data/><D:responsedescription>DTEND must occur after DTSTART</D:responsedescription></D:error>',
+      })),
+    };
+    await assert.rejects(
+      () => client.updateCalendarEvent('s@fm', { title: 'X' }),
+      /Failed to update calendar event: server returned 403 Forbidden — DTEND must occur after DTSTART/,
+    );
   });
 });
 
