@@ -484,6 +484,6 @@ For more detailed error information, check the console output when running the s
 ## Privacy & Security
 
 - API tokens are stored encrypted by Claude Desktop when installed via the DXT and are never logged by this server.
-- The server avoids logging raw errors and sensitive data (tokens, email addresses, identities, attachment names/blobIds) in error messages.
+- Error messages are scrubbed of credentials before they reach the MCP client: `Bearer`/`Basic` auth headers, Fastmail `fmu…` token shapes, and the exact configured secrets (API token, CalDAV/WebDAV passwords and usernames) are replaced with `[REDACTED]`. Server-provided error descriptions are passed through so failures stay diagnosable and may echo values from the request or response.
 - Tool responses may include your email metadata/content by design (e.g., listing emails) but internal identifiers and credentials are not disclosed beyond what Fastmail returns for the requested data.
-- If you encounter errors, messages are sanitized and summarized to prevent leaking personal information.
+- The server's own log output is limited to static startup messages.
