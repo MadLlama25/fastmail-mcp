@@ -36,10 +36,19 @@ describe('requireConfirmation', () => {
     const env = { FASTMAIL_REQUIRE_CONFIRM: 'true' };
     assert.equal(requireConfirmation(true, 'delete this email', env), true);
     assert.equal(requireConfirmation(' TRUE ', 'delete this email', env), true);
-    for (const bad of [undefined, null, false, 'false', '0', '']) {
+    for (const bad of [undefined, null, false, 'false']) {
       assert.throws(
         () => requireConfirmation(bad, 'delete this email', env),
         (e: any) => e.code === ErrorCode.InvalidParams && /Confirmation required to delete this email/.test(e.message),
+        String(bad),
+      );
+    }
+    // Non-boolean strings fail closed at coercion with InvalidParams too.
+    for (const bad of ['0', '', 'maybe']) {
+      assert.throws(
+        () => requireConfirmation(bad, 'delete this email', env),
+        (e: any) => e.code === ErrorCode.InvalidParams && /expected true or false/.test(e.message),
+        String(bad),
       );
     }
   });

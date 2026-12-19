@@ -161,13 +161,13 @@ export function applyToolPolicy<T extends ToolLike>(tool: T, confirmRequired: bo
   }
   const note = confirmRequired
     ? ' Confirmation is required (FASTMAIL_REQUIRE_CONFIRM): pass confirm: true after verifying the target.'
-    : ' Pass confirm: true when FASTMAIL_REQUIRE_CONFIRM is enabled.';
+    : ' Pass confirm: true if FASTMAIL_REQUIRE_CONFIRM is set.';
   const confirmProperty = {
     confirm: {
       type: 'boolean',
       description: confirmRequired
         ? 'Required: pass true to confirm this action.'
-        : 'Optional; must be true when FASTMAIL_REQUIRE_CONFIRM is enabled.',
+        : 'Optional; must be true when FASTMAIL_REQUIRE_CONFIRM is set.',
     },
   };
   return {
