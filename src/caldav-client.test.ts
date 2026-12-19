@@ -1326,6 +1326,11 @@ describe('quoteParamValue', () => {
     // Colon in result triggers DQUOTE quoting — that's correct
     assert.equal(quoteParamValue('Alice\r\nX-EVIL:payload'), '"Alice X-EVIL:payload"');
   });
+
+  it('strips non-newline control characters from CN values', () => {
+    assert.equal(quoteParamValue('Alice\u0000\u000bX-EVIL:1'), '"Alice  X-EVIL:1"');
+    assert.equal(quoteParamValue('Bob\u001b\u007f'), 'Bob  ');
+  });
 });
 
 describe('parseICalValue with CRLF and folded lines', () => {
@@ -1691,6 +1696,37 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
       }),
       /CalDAV username is not an email/
     );
+  });
+
+  it('rejects a CalDAV username with iCal-injection characters before writing', async () => {
+    const noOrganizerIcal = [
+      'BEGIN:VCALENDAR',
+      'BEGIN:VEVENT',
+      'UID:noorg3@fm',
+      'DTSTART:20260401T100000Z',
+      'DTEND:20260401T110000Z',
+      'SUMMARY:Simple Event',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+    const objects = [{ data: noOrganizerIcal, url: '/cal/noorg3.ics' }];
+    const client = new CalDAVCalendarClient({ username: 'test@fastmail.com\r\nX-INJECT:1', password: 'test' });
+    const mockDAVClient = {
+      login: mock.fn(async () => {}),
+      fetchCalendars: mock.fn(async () => [{ displayName: 'Personal', url: '/cal/personal/' }]),
+      fetchCalendarObjects: mock.fn(async () => objects),
+      updateCalendarObject: mock.fn(async () => ({})),
+    };
+    (client as any).client = mockDAVClient;
+
+    await assert.rejects(
+      () => client.updateCalendarEvent('noorg3@fm', {
+        participants: [{ email: 'alice@example.com' }],
+      }),
+      /CalDAV username is not an email/
+    );
+    assert.equal(mockDAVClient.updateCalendarObject.mock.calls.length, 0);
+    assert.equal(objects[0].data, noOrganizerIcal);
   });
 
   it('adds ORGANIZER when adding participants to event with no existing ORGANIZER', async () => {
@@ -2473,6 +2509,29 @@ describe('updateCalendarEvent — rrule DoS guard', () => {
     await client.updateCalendarEvent('dos@fm', { start: '2026-01-01T10:00:00Z', confirmRecurring: true });
     // Should return promptly, not spin. Generous bound to avoid flakiness.
     assert.ok(Date.now() - started < 3000, 'guard should prevent unbounded rrule expansion');
+    const written = (client as any).client.updateCalendarObject.mock.calls[0].arguments[0].calendarObject.data;
+    assert.ok(written.includes('Far exception'), 'exception must be preserved, not pruned');
+  });
+
+  it('skips pruning when a coarse RRULE anchored in the past exceeds the work budget', async () => {
+    // FREQ=DAILY from 1900 to a 2099 exception is ~72k iterations per
+    // exception. With only end changed, DTSTART stays 1900, so the budget
+    // guard must skip selective pruning (best effort: no deletion).
+    const ical = [
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//t//t//EN',
+      'BEGIN:VEVENT', 'UID:dailydos@fm', 'DTSTAMP:20260101T000000Z',
+      'DTSTART:19000101T090000Z', 'DTEND:19000101T093000Z',
+      'RRULE:FREQ=DAILY;INTERVAL=1', 'SUMMARY:Ancient',
+      'END:VEVENT',
+      'BEGIN:VEVENT', 'UID:dailydos@fm', 'RECURRENCE-ID:20990101T090000Z',
+      'DTSTART:20990101T090000Z', 'DTEND:20990101T093000Z', 'SUMMARY:Far exception',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+    const client = mockClient(ical);
+    const started = Date.now();
+    await client.updateCalendarEvent('dailydos@fm', { end: '2026-01-01T10:30:00Z', confirmRecurring: true });
+    assert.ok(Date.now() - started < 3000, 'budget guard should prevent unbounded rrule expansion');
     const written = (client as any).client.updateCalendarObject.mock.calls[0].arguments[0].calendarObject.data;
     assert.ok(written.includes('Far exception'), 'exception must be preserved, not pruned');
   });

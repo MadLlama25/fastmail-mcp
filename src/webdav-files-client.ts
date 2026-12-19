@@ -1,4 +1,5 @@
 import { createObject, davRequest, getBasicAuthHeaders } from 'tsdav';
+import { noRedirectFetch } from './safe-fetch.js';
 
 /**
  * Minimal WebDAV file-storage client for saving attachments to cloud storage
@@ -134,6 +135,7 @@ export class WebDAVFilesClient {
         url,
         init: { method: 'MKCOL', headers: this.headers, body: undefined as any },
         convertIncoming: false,
+        fetch: noRedirectFetch,
       });
       const status = (response as any).status ?? (response as any).statusCode;
       if (status !== 201 && status !== 405) {
@@ -165,6 +167,7 @@ export class WebDAVFilesClient {
         url: this.urlFor(segments),
         init: { method: 'PROPFIND', headers: { ...this.headers, Depth: '0' }, body: undefined as any },
         convertIncoming: false,
+        fetch: noRedirectFetch,
       });
       const probeStatus = (probe as any).status ?? (probe as any).statusCode;
       if (probeStatus !== 404) {
@@ -184,6 +187,7 @@ export class WebDAVFilesClient {
         'Content-Type': contentType,
         ...(options.overwrite ? {} : { 'If-None-Match': '*' }),
       },
+      fetch: noRedirectFetch,
     });
 
     if (response.status === 412) {
