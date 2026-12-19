@@ -14,14 +14,15 @@ import { CalDAVCalendarClient } from './caldav-client.js';
 import { WebDAVFilesClient, filesAvailabilitySection } from './webdav-files-client.js';
 import { validateHttpsUrl } from './url-validation.js';
 import { autoSignatureEnabled } from './signature.js';
-import { coerceRecipients, coerceStringArray, coerceBool, redactBearerTokens, registerSecret } from './coerce.js';
+import { coerceRecipients, coerceStringArray, coerceStrictBool, redactBearerTokens, registerSecret } from './coerce.js';
+import { resolveReplyRecipients, shouldSendReply } from './reply.js';
 import { pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
 
 export const server = new Server(
   {
     name: 'fastmail-mcp',
-    version: '1.13.4',
+    version: '1.13.5',
   },
   {
     capabilities: {
@@ -431,7 +432,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             to: {
               type: 'array',
               items: { type: 'string' },
-              description: 'Recipient email addresses (optional, defaults to the original sender)',
+              description: 'Recipient email addresses (optional, defaults to the original Reply-To, then sender)',
             },
             cc: {
               type: 'array',
@@ -1663,7 +1664,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'list_emails': {
         const { mailboxId, limit, ascending } = args as any;
         const validLimit = Math.min(Math.max(Number(limit) || 20, 1), 100);
-        const result = await client.getEmails(mailboxId, validLimit, !!ascending);
+        const result = await client.getEmails(mailboxId, validLimit, coerceStrictBool(ascending, 'ascending') ?? false);
         return {
           content: [
             {
@@ -1677,7 +1678,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'list_emails_metadata': {
         const { mailboxId, limit, ascending } = (args ?? {}) as any;
         const validLimit = Math.min(Math.max(Number(limit) || 20, 1), 100);
-        const result = await client.getEmailsMetadata(mailboxId, validLimit, !!ascending);
+        const result = await client.getEmailsMetadata(mailboxId, validLimit, coerceStrictBool(ascending, 'ascending') ?? false);
         return {
           content: [
             {
@@ -1764,7 +1765,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'reply_email': {
         const { originalEmailId, from, textBody, htmlBody, send } = args as any;
         const { to: toArray, cc, bcc, replyTo } = coerceRecipients(args as any);
-        const shouldSend = coerceBool(send) ?? true;
+        const shouldSend = shouldSendReply(send);
         if (!originalEmailId) {
           throw new McpError(ErrorCode.InvalidParams, 'originalEmailId is required');
         }
@@ -1793,10 +1794,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           replySubject = `Re: ${replySubject}`;
         }
 
-        // Default recipients to the original sender
-        const replyRecipients = (toArray && toArray.length > 0)
-          ? toArray
-          : (Array.isArray(originalEmail.from) ? originalEmail.from.map((addr: any) => addr.email).filter(Boolean) : []);
+        // Explicit `to` wins; otherwise reply where the sender asked replies to go
+        // (Reply-To), falling back to From only when Reply-To is absent.
+        const replyRecipients = resolveReplyRecipients(toArray, originalEmail);
 
         if (replyRecipients.length === 0) {
           throw new McpError(ErrorCode.InvalidParams, 'Could not determine reply recipient. Please provide "to" explicitly.');
@@ -1936,7 +1936,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           throw new McpError(ErrorCode.InvalidParams, 'query is required');
         }
         const validLimit = Math.min(Math.max(Number(limit) || 20, 1), 100);
-        const result = await client.searchEmails(query, validLimit, !!ascending, coerceBool(excludeDrafts) ?? false);
+        const result = await client.searchEmails(query, validLimit, coerceStrictBool(ascending, 'ascending') ?? false, coerceStrictBool(excludeDrafts, 'excludeDrafts') ?? false);
         return {
           content: [
             {
@@ -1953,7 +1953,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           throw new McpError(ErrorCode.InvalidParams, 'query is required');
         }
         const validLimit = Math.min(Math.max(Number(limit) || 20, 1), 100);
-        const result = await client.searchEmailsMetadata(query, validLimit, !!ascending);
+        const result = await client.searchEmailsMetadata(query, validLimit, coerceStrictBool(ascending, 'ascending') ?? false);
         return {
           content: [
             {
@@ -2136,7 +2136,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         // recurrence exceptions the caller explicitly declined to remove.
         const fields = {
           title, description, start, end, location, transparency, timeZone, participants, clearFields,
-          confirmRecurring: coerceBool(confirmRecurring) ?? false,
+          confirmRecurring: coerceStrictBool(confirmRecurring, 'confirmRecurring') ?? false,
         };
         await davClient.updateCalendarEvent(eventId, fields);
         return { content: [{ type: 'text', text: `Calendar event updated. Event ID: ${eventId}` }] };
@@ -2172,7 +2172,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'get_recent_emails': {
         const { limit, mailboxName = null, ascending } = args as any;
         const client = initializeClient();
-        const result = await client.getRecentEmails(clampLimit(limit, 10, 50), mailboxName, coerceBool(ascending) ?? false);
+        const result = await client.getRecentEmails(clampLimit(limit, 10, 50), mailboxName, coerceStrictBool(ascending, 'ascending') ?? false);
         return {
           content: [
             {
@@ -2186,7 +2186,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'mark_email_read': {
         const { emailId } = args as any;
         // Coerce so a stringified "false" from a lenient client doesn't read as truthy.
-        const read = coerceBool((args as any).read) ?? true;
+        const read = coerceStrictBool((args as any).read, 'read') ?? true;
         if (!emailId) {
           throw new McpError(ErrorCode.InvalidParams, 'emailId is required');
         }
@@ -2204,7 +2204,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case 'pin_email': {
         const { emailId } = args as any;
-        const pinned = coerceBool((args as any).pinned) ?? true;
+        const pinned = coerceStrictBool((args as any).pinned, 'pinned') ?? true;
         if (!emailId) {
           throw new McpError(ErrorCode.InvalidParams, 'emailId is required');
         }
@@ -2387,8 +2387,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const { buffer, type, name } = await client.fetchAttachmentBuffer(emailId, attachmentId);
         const result = await dav.uploadBuffer(buffer, remotePath, {
           contentType: type,
-          overwrite: coerceBool(overwrite) ?? false,
-          createParents: coerceBool(createParents) ?? true,
+          overwrite: coerceStrictBool(overwrite, 'overwrite') ?? false,
+          createParents: coerceStrictBool(createParents, 'createParents') ?? true,
         });
         return {
           content: [
@@ -2405,7 +2405,15 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const client = initializeClient();
         const validLimit = Math.min(Math.max(Number(limit) || 50, 1), 100);
         const result = await client.advancedSearch({
-          query, from, to, subject, hasAttachment, isUnread, isPinned, mailboxId, requiredMailboxIds, excludeMailboxIds, after, before, limit: validLimit, ascending
+          query, from, to, subject,
+          hasAttachment: coerceStrictBool(hasAttachment, 'hasAttachment'),
+          isUnread: coerceStrictBool(isUnread, 'isUnread'),
+          isPinned: coerceStrictBool(isPinned, 'isPinned'),
+          mailboxId,
+          requiredMailboxIds: coerceStringArray(requiredMailboxIds),
+          excludeMailboxIds: coerceStringArray(excludeMailboxIds),
+          after, before, limit: validLimit,
+          ascending: coerceStrictBool(ascending, 'ascending') ?? false,
         });
         return {
           content: [
@@ -2422,7 +2430,15 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const client = initializeClient();
         const validLimit = Math.min(Math.max(Number(limit) || 50, 1), 100);
         const result = await client.advancedSearchMetadata({
-          query, from, to, subject, hasAttachment, isUnread, isPinned, mailboxId, requiredMailboxIds, excludeMailboxIds, after, before, limit: validLimit, ascending
+          query, from, to, subject,
+          hasAttachment: coerceStrictBool(hasAttachment, 'hasAttachment'),
+          isUnread: coerceStrictBool(isUnread, 'isUnread'),
+          isPinned: coerceStrictBool(isPinned, 'isPinned'),
+          mailboxId,
+          requiredMailboxIds: coerceStringArray(requiredMailboxIds),
+          excludeMailboxIds: coerceStringArray(excludeMailboxIds),
+          after, before, limit: validLimit,
+          ascending: coerceStrictBool(ascending, 'ascending') ?? false,
         });
         return {
           content: [
@@ -2441,7 +2457,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         }
         const client = initializeClient();
         try {
-          const thread = await client.getThread(threadId, coerceBool(includeDrafts) ?? false);
+          const thread = await client.getThread(threadId, coerceStrictBool(includeDrafts, 'includeDrafts') ?? false);
           return {
             content: [
               {
@@ -2505,7 +2521,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case 'bulk_mark_read': {
-        const { emailIds, read = true } = args as any;
+        const { emailIds } = args as any;
+        const read = coerceStrictBool((args as any).read, 'read') ?? true;
         if (!emailIds || !Array.isArray(emailIds) || emailIds.length === 0) {
           throw new McpError(ErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
         }
@@ -2522,7 +2539,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case 'bulk_pin': {
-        const { emailIds, pinned = true } = args as any;
+        const { emailIds } = args as any;
+        const pinned = coerceStrictBool((args as any).pinned, 'pinned') ?? true;
         if (!emailIds || !Array.isArray(emailIds) || emailIds.length === 0) {
           throw new McpError(ErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
         }
@@ -2701,7 +2719,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case 'test_bulk_operations': {
-        const { dryRun = true, limit = 3 } = args as any;
+        const { limit = 3 } = args as any;
+        const dryRun = coerceStrictBool((args as any).dryRun, 'dryRun') ?? true;
         const client = initializeClient();
         
         // Get some recent emails to test with

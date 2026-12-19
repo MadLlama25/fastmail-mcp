@@ -1,3 +1,5 @@
+import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
+
 // Some MCP clients (e.g. Claude Cowork as of 2026-04-08, issue #54) stringify
 // structured params before dispatch. These helpers coerce such values back to
 // their expected shapes so the handlers work against both strict and lenient clients.
@@ -77,4 +79,23 @@ export function coerceBool(value: unknown): boolean | undefined {
   if (value === 'true') return true;
   if (value === 'false') return false;
   return undefined;
+}
+
+// Fail-closed boolean for actions where guessing has side effects (sending a
+// message, marking mail read/pinned, deleting a series). Accepts real booleans
+// and case-insensitive/padded "true"/"false" strings from lenient MCP clients,
+// returns undefined when the parameter was omitted, and rejects anything else
+// with InvalidParams instead of falling through to a truthiness default.
+export function coerceStrictBool(value: unknown, paramName: string): boolean | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === 'true') return true;
+    if (normalized === 'false') return false;
+  }
+  throw new McpError(
+    ErrorCode.InvalidParams,
+    `Invalid value for "${paramName}": expected true or false, got ${JSON.stringify(value)}. Use a boolean or the string "true"/"false".`,
+  );
 }
