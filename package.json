@@ -30,7 +30,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "rrule": "^2.8.1",
-    "tsdav": "^2.5.0"
+    "tsdav": "^2.5.2"
   },
   "devDependencies": {
     "@types/node": "^20.19.43",
