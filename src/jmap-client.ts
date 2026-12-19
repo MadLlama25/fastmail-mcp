@@ -1,7 +1,8 @@
 import { FastmailAuth } from './auth.js';
 import { validateFastmailUrl } from './url-validation.js';
 import { applyIdentitySignature, autoSignatureEnabled, type IdentitySignature } from './signature.js';
-import { writeFile, mkdir, realpath, stat, lstat, unlink, readFile } from 'fs/promises';
+import { mkdir, realpath, stat, lstat, unlink, open, readlink } from 'fs/promises';
+import { constants } from 'fs';
 import { dirname, resolve, normalize, sep, basename, join } from 'path';
 import { homedir } from 'os';
 
@@ -1871,22 +1872,106 @@ export class JmapClient {
     const { buffer, url } = await this.fetchAttachmentBuffer(emailId, attachmentId);
 
     // Re-validate immediately before writing (TOCTOU: the target may have been
-    // swapped for a symlink during the fetch), then write with O_EXCL so we
-    // never follow a symlink planted at the path. Overwriting a pre-existing
-    // regular file stays supported: on EEXIST we re-run the symlink-safe check
-    // (which refuses a symlink) and replace the plain file.
-    const safePath = await JmapClient.safeWritePath(savePath, downloadDir);
+    // swapped for a symlink during the fetch), then create the file with
+    // O_CREAT|O_EXCL|O_NOFOLLOW and write through the verified descriptor, so a
+    // symlink planted at (or raced into) the path is never followed. Overwriting
+    // a pre-existing regular file stays supported: on EEXIST we re-run the
+    // symlink-safe check (which refuses a symlink) and replace the plain file.
+    let safePath = await JmapClient.safeWritePath(savePath, downloadDir);
     await mkdir(dirname(safePath), { recursive: true });
     try {
-      await writeFile(safePath, buffer, { flag: 'wx' });
+      await JmapClient.writeNewConfinedFile(safePath, buffer, downloadDir);
     } catch (e: any) {
       if (e?.code !== 'EEXIST') throw e;
-      await JmapClient.safeWritePath(savePath, downloadDir); // refuses a symlink at target
+      safePath = await JmapClient.safeWritePath(savePath, downloadDir); // refuses a symlink at target
       await unlink(safePath);
-      await writeFile(safePath, buffer, { flag: 'wx' });
+      await JmapClient.writeNewConfinedFile(safePath, buffer, downloadDir);
     }
 
     return { url, bytesWritten: buffer.length, savedPath: safePath };
+  }
+
+  private static allowedDirFor(downloadDir?: string): string {
+    return downloadDir ? resolve(normalize(downloadDir)) : JmapClient.DEFAULT_DOWNLOADS_DIR;
+  }
+
+  /**
+   * On Linux, resolve the opened descriptor's real path via /proc/self/fd and
+   * require it to stay under the canonical allowed directory. Catches an
+   * intermediate directory swapped for a symlink between the path-based check
+   * and open(). Returns inside=true when /proc is unavailable (best effort).
+   */
+  private static async inspectFd(fd: number, canonicalAllowed: string): Promise<{ inside: boolean; openedPath?: string }> {
+    if (process.platform !== 'linux') return { inside: true };
+    try {
+      const openedPath = await readlink(`/proc/self/fd/${fd}`);
+      return {
+        inside: openedPath === canonicalAllowed || openedPath.startsWith(canonicalAllowed + sep),
+        openedPath,
+      };
+    } catch {
+      return { inside: true };
+    }
+  }
+
+  /**
+   * Read a file that validateReadPath has already canonicalized, using
+   * O_NOFOLLOW so a symlink planted at the target between validation and open
+   * is refused instead of followed. On Linux the opened descriptor's real path
+   * is re-checked to catch an intermediate directory swapped for a symlink in
+   * the same window.
+   */
+  static async readConfinedFile(canonicalPath: string, downloadDir?: string): Promise<Buffer> {
+    const allowedDir = JmapClient.allowedDirFor(downloadDir);
+    const canonicalAllowed = await realpath(allowedDir);
+    const handle = await open(canonicalPath, constants.O_RDONLY | constants.O_NOFOLLOW).catch((e: any) => {
+      if (e?.code === 'ELOOP') {
+        throw new Error(`Attachment path must resolve within ${allowedDir}. Received a symlink.`);
+      }
+      throw e;
+    });
+    try {
+      const st = await handle.stat();
+      if (!st.isFile()) {
+        throw new Error(`Attachment path must resolve to a regular file within ${allowedDir}.`);
+      }
+      const check = await JmapClient.inspectFd(handle.fd, canonicalAllowed);
+      if (!check.inside) {
+        throw new Error(`Attachment path must resolve within ${allowedDir}.`);
+      }
+      return await handle.readFile();
+    } finally {
+      await handle.close().catch(() => {});
+    }
+  }
+
+  /**
+   * Create a brand-new file (O_CREAT|O_EXCL|O_NOFOLLOW), verify the opened
+   * descriptor is inside the allowed directory, and only then write. Never
+   * overwrites an existing path and never follows a symlink at the target.
+   */
+  static async writeNewConfinedFile(targetPath: string, buffer: Buffer, downloadDir?: string): Promise<void> {
+    const allowedDir = JmapClient.allowedDirFor(downloadDir);
+    const canonicalAllowed = await realpath(allowedDir);
+    const handle = await open(
+      targetPath,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+      0o600,
+    );
+    try {
+      const check = await JmapClient.inspectFd(handle.fd, canonicalAllowed);
+      if (!check.inside) {
+        // The file was created through a raced symlink; remove the empty file
+        // before failing (no content has been written yet).
+        if (check.openedPath) await unlink(check.openedPath).catch(() => {});
+        throw new Error(
+          `Save path resolves to a location outside the allowed directory '${allowedDir}'. Refusing symlink escape.`,
+        );
+      }
+      await handle.writeFile(buffer);
+    } finally {
+      await handle.close().catch(() => {});
+    }
   }
 
   /**
@@ -1898,7 +1983,7 @@ export class JmapClient {
    */
   static async validateReadPath(readPath: string, downloadDir?: string): Promise<string> {
     const lexical = JmapClient.validateSavePath(readPath, downloadDir);
-    const allowedDir = downloadDir ? resolve(normalize(downloadDir)) : JmapClient.DEFAULT_DOWNLOADS_DIR;
+    const allowedDir = JmapClient.allowedDirFor(downloadDir);
     let canonicalAllowed: string;
     let canonicalFile: string;
     try {
@@ -2000,7 +2085,7 @@ export class JmapClient {
         });
       } else {
         const canonical = await JmapClient.validateReadPath(input.localPath!, downloadDir);
-        const buffer = await readFile(canonical);
+        const buffer = await JmapClient.readConfinedFile(canonical, downloadDir);
         const ext = canonical.split('.').pop()?.toLowerCase() ?? '';
         const type = input.type || JmapClient.MIME_BY_EXT[ext] || 'application/octet-stream';
         const uploaded = await this.uploadBlob(buffer, type);
