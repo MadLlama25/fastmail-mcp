@@ -838,7 +838,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             },
             phones: {
               type: 'array',
-              description: 'Phone numbers (replaces ALL existing phones on update)',
+              description: 'Phone numbers (replaces ALL existing phones on update; [] clears)',
               items: {
                 type: 'object',
                 properties: {
@@ -850,7 +850,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             },
             addresses: {
               type: 'array',
-              description: 'Postal addresses as free-form text (replaces ALL existing on update)',
+              description: 'Postal addresses as free-form text (replaces ALL existing on update; [] clears)',
               items: {
                 type: 'object',
                 properties: {
@@ -860,7 +860,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                 required: ['full'],
               },
             },
-            notes: { type: 'string', description: 'Free-form note (replaces the existing note on update)' },
+            notes: { type: 'string', description: 'Free-form note (replaces the existing note on update; empty string clears)' },
             expectState: { type: 'string', description: 'Optional JMAP state precondition (ifInState); update fails with stateMismatch if contacts changed since this state' },
           },
           required: ['contactId'],
@@ -1449,6 +1449,10 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
               type: 'string',
               description: 'ID of the thread/conversation (an email ID is also accepted and will be resolved to its parent thread)',
             },
+            includeDrafts: {
+              type: 'boolean',
+              description: 'Include draft messages in the thread (default: false, drafts excluded).',
+            },
           },
           required: ['threadId'],
         },
@@ -1867,11 +1871,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case 'create_draft': {
-        const { from, mailboxId, subject, textBody, htmlBody, inReplyTo, references } = args as any;
+        const { from, mailboxId, subject, textBody, htmlBody, inReplyTo, references, attachments } = args as any;
         const { to, cc, bcc, replyTo } = coerceRecipients(args as any);
 
-        if (!to?.length && !subject && !textBody && !htmlBody) {
-          throw new McpError(ErrorCode.InvalidParams, 'At least one of to, subject, textBody, or htmlBody must be provided');
+        if (!to?.length && !subject && !textBody && !htmlBody && !attachments?.length) {
+          throw new McpError(ErrorCode.InvalidParams, 'At least one of to, subject, textBody, htmlBody, or attachments must be provided');
         }
 
         const emailId = await client.createDraft({
@@ -1886,7 +1890,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           inReplyTo: coerceStringArray(inReplyTo),
           references: coerceStringArray(references),
           replyTo,
-          attachments: (args as any).attachments,
+          attachments,
           downloadDir: getDownloadDir(),
         });
 
@@ -2509,13 +2513,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case 'get_thread_metadata': {
-        const { threadId } = (args ?? {}) as any;
+        const { threadId, includeDrafts } = (args ?? {}) as any;
         if (!threadId) {
           throw new McpError(ErrorCode.InvalidParams, 'threadId is required');
         }
         const client = initializeClient();
         try {
-          const thread = await client.getThreadMetadata(threadId);
+          const thread = await client.getThreadMetadata(threadId, coerceStrictBool(includeDrafts, 'includeDrafts') ?? false);
           return {
             content: [
               {
@@ -2674,28 +2678,24 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const client = initializeClient();
         const session = await client.getSession();
 
-        // Calendar tools run on CalDAV, not JMAP. So calendar is available if
-        // EITHER the JMAP calendar capability is present OR CalDAV credentials
-        // are configured (FASTMAIL_CALDAV_USERNAME / FASTMAIL_CALDAV_PASSWORD).
-        const jmapCalendar = !!session.capabilities['urn:ietf:params:jmap:calendars'];
+        // Calendar tools run on CalDAV, not JMAP; the JMAP calendar capability
+        // alone does not make any handler available.
         const caldavConfigured = initializeCalDAVClient() !== null;
-        const calendarAvailable = jmapCalendar || caldavConfigured;
-        const calendarNote = jmapCalendar
-          ? 'Calendar is available (JMAP)'
-          : caldavConfigured
-            ? 'Calendar is available via CalDAV'
-            : 'Calendar access not available - set FASTMAIL_CALDAV_USERNAME and FASTMAIL_CALDAV_PASSWORD, or enable calendar scope in Fastmail account settings';
+        const calendarAvailable = caldavConfigured;
+        const calendarNote = caldavConfigured
+          ? 'Calendar is available via CalDAV'
+          : 'Calendar access not available - set FASTMAIL_CALDAV_USERNAME and FASTMAIL_CALDAV_PASSWORD';
 
         const availability = {
           email: {
             available: true,
             functions: [
-              'list_mailboxes', 'get_mailbox_by_name', 'create_mailbox', 'list_emails', 'list_emails_metadata', 'get_email', 'get_email_metadata', 'send_email',
+              'list_mailboxes', 'get_mailbox_by_name', 'create_mailbox', 'list_emails', 'list_emails_metadata', 'get_email', 'get_email_metadata', 'send_email', 'reply_email',
               'create_draft', 'edit_draft', 'send_draft', 'search_emails', 'search_emails_metadata',
               'get_recent_emails', 'mark_email_read', 'pin_email', 'delete_email', 'move_email', 'archive_email',
               'get_email_attachments', 'download_attachment', 'advanced_search', 'advanced_search_metadata', 'get_thread', 'get_thread_metadata',
               'get_mailbox_stats', 'get_account_summary', 'bulk_mark_read', 'bulk_pin', 'bulk_move', 'bulk_delete',
-              'add_labels', 'remove_labels', 'bulk_add_labels', 'bulk_remove_labels'
+              'add_labels', 'remove_labels', 'bulk_add_labels', 'bulk_remove_labels', 'test_bulk_operations'
             ]
           },
           identity: {
@@ -2724,13 +2724,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             note: calendarNote,
             enablementGuide: calendarAvailable ? null : {
               steps: [
-                'Option A (CalDAV): set FASTMAIL_CALDAV_USERNAME and FASTMAIL_CALDAV_PASSWORD (app password) — calendar tools run over CalDAV',
-                'Option B (JMAP scope): 1. Log into Fastmail web interface',
-                '2. Go to Settings → Privacy & Security → Connected Apps & API tokens',
-                '3. Check if calendar scope is enabled for your API token',
-                '4. If not available, you may need to upgrade your Fastmail plan or contact support'
+                '1. Create a Fastmail app password with calendar access (Settings → Privacy & Security → App passwords)',
+                '2. Set FASTMAIL_CALDAV_USERNAME (your account email) and FASTMAIL_CALDAV_PASSWORD (the app password) — calendar tools run over CalDAV'
               ],
-              documentation: 'https://www.fastmail.com/help/technical/jmap-api.html'
+              documentation: 'https://www.fastmail.com/help/calendar/caldav.html'
             }
           },
           files: (() => {

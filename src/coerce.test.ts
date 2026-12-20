@@ -21,8 +21,25 @@ describe('coerceStringArray', () => {
     assert.deepEqual(coerceStringArray(['a@b.com', 'c@d.com']), ['a@b.com', 'c@d.com']);
   });
 
-  it('stringifies array elements', () => {
+  it('stringifies number array elements', () => {
     assert.deepEqual(coerceStringArray([1, 2, 3] as any), ['1', '2', '3']);
+  });
+
+  it('rejects malformed array entries instead of stringifying them', () => {
+    for (const bad of [[null], [{}], [true], [['nested']]]) {
+      assert.throws(
+        () => coerceStringArray(bad as any),
+        (err: any) => err.code === -32602 && /index 0/.test(err.message),
+        JSON.stringify(bad),
+      );
+    }
+  });
+
+  it('rejects malformed entries inside a JSON-stringified array', () => {
+    assert.throws(
+      () => coerceStringArray('["a@b.com", null]'),
+      (err: any) => err.code === -32602 && /index 1/.test(err.message),
+    );
   });
 
   it('parses JSON-stringified array', () => {

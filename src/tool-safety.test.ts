@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test';
+import { describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,14 +9,32 @@ import { TOOL_ANNOTATIONS, CONFIRM_GATED_TOOLS, applyToolPolicy, annotationsFor 
 import { server } from './index.js';
 
 describe('confirmationRequired', () => {
-  it('accepts truthy spellings and rejects everything else', () => {
-    for (const value of ['1', 'true', 'TRUE', 'yes', ' on ']) {
+  it('accepts truthy spellings and explicit false-looking spellings with case/whitespace handling', () => {
+    for (const value of ['1', 'true', 'TRUE', 'yes', ' on ', ' Yes ', 'ON']) {
       assert.equal(confirmationRequired({ FASTMAIL_REQUIRE_CONFIRM: value }), true, value);
     }
-    for (const value of [undefined, '', 'false', '0', 'no', 'off', 'maybe', '${user_config.fastmail_require_confirm}']) {
+    for (const value of [undefined, '', '   ', 'false', '0', 'no', 'off', ' FALSE ', 'Off']) {
       assert.equal(confirmationRequired({ FASTMAIL_REQUIRE_CONFIRM: value } as any), false, String(value));
     }
     assert.equal(confirmationRequired({}), false);
+  });
+
+  it('ignores unresolved placeholders and continues to fallback keys', () => {
+    assert.equal(confirmationRequired({ FASTMAIL_REQUIRE_CONFIRM: '${user_config.fastmail_require_confirm}' } as any), false);
+    assert.equal(confirmationRequired({
+      FASTMAIL_REQUIRE_CONFIRM: '${user_config.fastmail_require_confirm}',
+      USER_CONFIG_FASTMAIL_REQUIRE_CONFIRM: 'yes',
+    } as any), true);
+    assert.equal(confirmationRequired({
+      FASTMAIL_REQUIRE_CONFIRM: '   ',
+      USER_CONFIG_fastmail_require_confirm: 'true',
+    } as any), true);
+  });
+
+  it('fails closed on unrecognized non-empty values', () => {
+    for (const value of ['maybe', 'treu', 'enabled']) {
+      assert.equal(confirmationRequired({ FASTMAIL_REQUIRE_CONFIRM: value } as any), true, value);
+    }
   });
 
   it('honors DXT user-config fallback keys', () => {
@@ -116,6 +134,13 @@ describe('tool annotations', () => {
       if (original === undefined) delete process.env.FASTMAIL_REQUIRE_CONFIRM;
       else process.env.FASTMAIL_REQUIRE_CONFIRM = original;
     }
+  });
+
+  it('advertises includeDrafts on get_thread_metadata', async () => {
+    const handler = (server as any)._requestHandlers.get('tools/list');
+    const tools = (await handler({ method: 'tools/list' }, {})).tools as any[];
+    const tool = tools.find(t => t.name === 'get_thread_metadata');
+    assert.equal(tool.inputSchema.properties.includeDrafts.type, 'boolean');
   });
 
   it('applyToolPolicy leaves non-gated tools untouched apart from annotations', () => {
@@ -229,6 +254,52 @@ describe('tools/call confirmation gate', () => {
       );
     } finally {
       restore();
+    }
+  });
+});
+
+
+describe('check_function_availability', () => {
+  const envKeys = [
+    'FASTMAIL_API_TOKEN',
+    'FASTMAIL_CALDAV_USERNAME',
+    'FASTMAIL_CALDAV_PASSWORD',
+    'USER_CONFIG_FASTMAIL_CALDAV_USERNAME',
+    'USER_CONFIG_FASTMAIL_CALDAV_PASSWORD',
+    'USER_CONFIG_fastmail_caldav_username',
+    'USER_CONFIG_fastmail_caldav_password',
+    'fastmail_caldav_username',
+    'fastmail_caldav_password',
+  ];
+  const saved = new Map(envKeys.map(key => [key, process.env[key]]));
+
+  async function callAvailability() {
+    const handler = (server as any)._requestHandlers.get('tools/call');
+    const result = await handler({ method: 'tools/call', params: { name: 'check_function_availability', arguments: {} } }, {});
+    return JSON.parse(result.content[0].text);
+  }
+
+  it('reports calendar unavailable from CalDAV config even when JMAP calendar capability exists, and lists all email tools', async () => {
+    process.env.FASTMAIL_API_TOKEN = 'dummy';
+    for (const key of envKeys.slice(1)) delete process.env[key];
+    const fetchMock = mock.method(globalThis, 'fetch', async () => Response.json({
+      apiUrl: 'https://api.fastmail.com/jmap/api/',
+      accounts: { acct: { accountCapabilities: {} } },
+      primaryAccounts: { 'urn:ietf:params:jmap:mail': 'acct' },
+      capabilities: { 'urn:ietf:params:jmap:calendars': {} },
+    }));
+    try {
+      const availability = await callAvailability();
+      assert.equal(availability.calendar.available, false);
+      assert.doesNotMatch(availability.calendar.note, /JMAP/i);
+      assert.ok(availability.email.functions.includes('reply_email'));
+      assert.ok(availability.email.functions.includes('test_bulk_operations'));
+    } finally {
+      fetchMock.mock.restore();
+      for (const [key, value] of saved) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
     }
   });
 });

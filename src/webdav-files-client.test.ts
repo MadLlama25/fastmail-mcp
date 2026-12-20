@@ -123,6 +123,31 @@ describe('WebDAVFilesClient.uploadBuffer', () => {
     assert.equal(dav.createObject.mock.calls.length, 0);
   });
 
+  it('treats 207 Multi-Status from the existence probe as present', async () => {
+    const { client, dav } = makeClient();
+    dav.davRequest.mock.mockImplementation(async ({ init }: any) =>
+      [{ status: init.method === 'PROPFIND' ? 207 : 201 }]);
+    await assert.rejects(() => client.uploadBuffer(Buffer.from('x'), 'a.txt'), /already exists.*overwrite/s);
+    assert.equal(dav.createObject.mock.calls.length, 0);
+  });
+
+  for (const status of [401, 403, 500]) {
+    it(`reports a status-specific probe error for HTTP ${status} instead of already-exists`, async () => {
+      const { client, dav } = makeClient();
+      dav.davRequest.mock.mockImplementation(async ({ init }: any) =>
+        [{ status: init.method === 'PROPFIND' ? status : 201 }]);
+      await assert.rejects(
+        () => client.uploadBuffer(Buffer.from('x'), 'a.txt'),
+        (err: Error) => {
+          assert.match(err.message, new RegExp(`HTTP ${status}`));
+          assert.doesNotMatch(err.message, /already exists/i);
+          return true;
+        },
+      );
+      assert.equal(dav.createObject.mock.calls.length, 0);
+    });
+  }
+
   it('overwrite: true skips the existence pre-check entirely', async () => {
     const { client, callsBy } = makeClient();
     await client.uploadBuffer(Buffer.from('x'), 'a.txt', { overwrite: true });

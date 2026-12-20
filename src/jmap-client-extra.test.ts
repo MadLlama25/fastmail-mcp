@@ -1449,3 +1449,259 @@ describe('readConfinedFile / writeNewConfinedFile (O_NOFOLLOW)', () => {
     assert.equal(readFileSync(outsideFile, 'utf8'), 'untouched');
   });
 });
+
+// ---------- JMAP transport hardening (redirects, timeout, 429 retry) ----------
+
+describe('JMAP transport hardening', () => {
+  const SESSION_RESPONSE = {
+    apiUrl: 'https://api.fastmail.com/jmap/api/',
+    accounts: { acct: { accountCapabilities: {} } },
+    primaryAccounts: { 'urn:ietf:params:jmap:mail': 'acct' },
+    capabilities: {},
+  };
+
+  it('getSession uses no-redirect fetch with a bounded timeout signal', async () => {
+    const client = new JmapClient(new FastmailAuth({ apiToken: 'fake-token' }));
+    const fetchMock = mock.method(globalThis, 'fetch', async () => Response.json(SESSION_RESPONSE));
+    try {
+      await client.getSession();
+      const [url, opts] = fetchMock.mock.calls[0].arguments as [string, RequestInit];
+      assert.equal(url, 'https://api.fastmail.com/jmap/session');
+      assert.equal(opts.redirect, 'error');
+      assert.ok(opts.signal instanceof AbortSignal);
+    } finally {
+      fetchMock.mock.restore();
+    }
+  });
+
+  it('makeRequest uses no-redirect fetch with a bounded timeout signal', async () => {
+    const client = makeClient();
+    const fetchMock = mock.method(globalThis, 'fetch', async () => Response.json({
+      methodResponses: [], sessionState: 's1',
+    }));
+    try {
+      await client.makeRequest({ using: ['urn:ietf:params:jmap:core'], methodCalls: [] });
+      const [url, opts] = fetchMock.mock.calls[0].arguments as [string, RequestInit];
+      assert.equal(url, 'https://api.example.com/jmap/api/');
+      assert.equal(opts.redirect, 'error');
+      assert.ok(opts.signal instanceof AbortSignal);
+    } finally {
+      fetchMock.mock.restore();
+    }
+  });
+
+  it('makeRequest retries HTTP 429 honoring Retry-After then succeeds', async () => {
+    const client = makeClient();
+    let attempts = 0;
+    const fetchMock = mock.method(globalThis, 'fetch', async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        return new Response(null, { status: 429, statusText: 'Too Many Requests', headers: { 'Retry-After': '0' } });
+      }
+      return Response.json({ methodResponses: [], sessionState: 's1' });
+    });
+    try {
+      const result = await client.makeRequest({ using: ['urn:ietf:params:jmap:core'], methodCalls: [] });
+      assert.equal(result.sessionState, 's1');
+      assert.equal(attempts, 2);
+    } finally {
+      fetchMock.mock.restore();
+    }
+  });
+
+  it('makeRequest gives up after a bounded number of 429 retries', async () => {
+    const client = makeClient();
+    const fetchMock = mock.method(globalThis, 'fetch', async () =>
+      new Response(null, { status: 429, statusText: 'Too Many Requests', headers: { 'Retry-After': '0' } }));
+    try {
+      await assert.rejects(
+        () => client.makeRequest({ using: ['urn:ietf:params:jmap:core'], methodCalls: [] }),
+        /JMAP request failed: 429/,
+      );
+      assert.equal(fetchMock.mock.calls.length, 3);
+    } finally {
+      fetchMock.mock.restore();
+    }
+  });
+});
+
+// ---------- bounded attachment reads ----------
+
+describe('bounded attachment downloads and local reads', () => {
+  const SESSION = {
+    apiUrl: 'https://api.fastmail.com/jmap/api/',
+    accountId: ACCOUNT_ID,
+    capabilities: { 'urn:ietf:params:jmap:core': { maxSizeDownload: 10, maxSizeUpload: 4 } },
+    uploadUrl: 'https://api.fastmail.com/jmap/upload/{accountId}/',
+    downloadUrl: 'https://www.fastmailusercontent.com/jmap/download/{accountId}/{blobId}/{name}?type={type}',
+  };
+
+  function makeClientWithSession(session: any = SESSION): JmapClient {
+    const client = new JmapClient(new FastmailAuth({ apiToken: 'fake-token' }));
+    mock.method(client, 'getSession', async () => session);
+    stubMakeRequest(client, {
+      methodResponses: [
+        ['Email/get', { list: [{ id: 'e1', attachments: [
+          { partId: 'p1', blobId: 'B1', type: 'text/plain', name: 'a.txt', size: 20 },
+        ] }] }, 'getEmail'],
+      ],
+    });
+    return client;
+  }
+
+  it('rejects an attachment whose Content-Length exceeds maxSizeDownload before reading the body', async () => {
+    const client = makeClientWithSession();
+    let bodyRead = false;
+    const headers = new Headers({ 'Content-Length': '20' });
+    const fetchMock = mock.method(globalThis, 'fetch', async () => ({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      headers,
+      body: {
+        getReader() {
+          bodyRead = true;
+          throw new Error('body should not be read');
+        },
+      },
+    }) as any);
+    try {
+      await assert.rejects(
+        () => client.fetchAttachmentBuffer('e1', 'p1'),
+        /20 bytes.*limit is 10 bytes/,
+      );
+      assert.equal(bodyRead, false);
+    } finally {
+      fetchMock.mock.restore();
+    }
+  });
+
+  it('caps a streaming response without Content-Length at maxSizeDownload', async () => {
+    const client = makeClientWithSession();
+    const fetchMock = mock.method(globalThis, 'fetch', async () => new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('x'.repeat(20)));
+          controller.close();
+        },
+      }),
+      { status: 200 },
+    ));
+    try {
+      await assert.rejects(
+        () => client.fetchAttachmentBuffer('e1', 'p1'),
+        /exceeds the 10-byte limit/,
+      );
+    } finally {
+      fetchMock.mock.restore();
+    }
+  });
+
+  it('rejects a local attachment above maxSizeUpload before reading it', async () => {
+    const { mkdtempSync, writeFileSync, rmSync } = await import('fs');
+    const { tmpdir } = await import('os');
+    const { join } = await import('path');
+    const allowed = mkdtempSync(join(tmpdir(), 'fm-uploadcap-'));
+    writeFileSync(join(allowed, 'big.txt'), '1234567890');
+    const client = makeClientWithSession();
+    let readCalled = false;
+    const readMock = mock.method(JmapClient, 'readConfinedFile', async () => {
+      readCalled = true;
+      return Buffer.from('should not be read');
+    });
+    const fetchMock = mock.method(globalThis, 'fetch', async () => { throw new Error('should not fetch'); });
+    try {
+      await assert.rejects(
+        () => client.resolveAttachments([{ localPath: 'big.txt' }], allowed),
+        /Attachment is 10 bytes; the server's upload limit is 4 bytes/,
+      );
+      assert.equal(readCalled, false);
+      assert.equal(fetchMock.mock.calls.length, 0);
+    } finally {
+      readMock.mock.restore();
+      fetchMock.mock.restore();
+      rmSync(allowed, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces the constant cap on local reads using stat before reading', async () => {
+    const { mkdtempSync, writeFileSync, truncateSync, rmSync } = await import('fs');
+    const { tmpdir } = await import('os');
+    const { join } = await import('path');
+    const allowed = mkdtempSync(join(tmpdir(), 'fm-localcap-'));
+    const file = join(allowed, 'huge.bin');
+    writeFileSync(file, 'x');
+    truncateSync(file, 50 * 1024 * 1024 + 1);
+    try {
+      await assert.rejects(
+        () => JmapClient.readConfinedFile(file, allowed),
+        /local attachment reads are limited to/,
+      );
+    } finally {
+      rmSync(allowed, { recursive: true, force: true });
+    }
+  });
+});
+
+// ---------- not-found and thread metadata ----------
+
+describe('getMailboxStats and getEmailAttachments not-found errors', () => {
+  let client: JmapClient;
+
+  beforeEach(() => {
+    client = makeClient();
+  });
+
+  it('getMailboxStats throws a not-found error for an unknown mailboxId', async () => {
+    stubMakeRequest(client, {
+      methodResponses: [['Mailbox/get', { list: [], notFound: ['ghost'] }, 'mailbox']],
+    });
+    await assert.rejects(() => client.getMailboxStats('ghost'), /Mailbox not found: ghost/);
+  });
+
+  it('getEmailAttachments throws a not-found error for a missing email', async () => {
+    stubMakeRequest(client, {
+      methodResponses: [['Email/get', { list: [], notFound: ['ghost'] }, 'getAttachments']],
+    });
+    await assert.rejects(() => client.getEmailAttachments('ghost'), /Email with ID 'ghost' not found/);
+  });
+});
+
+describe('getThreadMetadata draft handling', () => {
+  let client: JmapClient;
+
+  beforeEach(() => {
+    client = makeClient();
+  });
+
+  const stubMetadataThreadWithDraft = () => {
+    let callCount = 0;
+    return mock.method(client, 'makeRequest', async () => {
+      callCount++;
+      if (callCount === 1) {
+        return { methodResponses: [['Email/get', { list: [{ threadId: 'thread-1' }] }, 'checkEmail']] };
+      }
+      return {
+        methodResponses: [
+          ['Thread/get', { list: [{ id: 'thread-1', emailIds: ['e1', 'e2'] }] }, 'getThread'],
+          ['Email/get', { list: [
+            { id: 'e1', subject: 'Sent message', keywords: { $seen: true } },
+            { id: 'e2', subject: 'Draft reply', keywords: { $draft: true } },
+          ] }, 'emails'],
+        ],
+      };
+    });
+  };
+
+  it('excludes draft messages by default', async () => {
+    stubMetadataThreadWithDraft();
+    const thread = await client.getThreadMetadata('e1');
+    assert.deepEqual(thread.map((e: any) => e.id), ['e1']);
+  });
+
+  it('includes drafts when includeDrafts is true', async () => {
+    stubMetadataThreadWithDraft();
+    const thread = await client.getThreadMetadata('e1', true);
+    assert.deepEqual(thread.map((e: any) => e.id), ['e1', 'e2']);
+  });
+});

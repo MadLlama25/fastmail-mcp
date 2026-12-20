@@ -168,6 +168,133 @@ describe('updateContact', () => {
   it('rejects an empty patch client-side', async () => {
     await assert.rejects(() => client.updateContact('C1', {}), /at least one field/i);
   });
+
+  it('clears emails, phones, addresses, and notes via RFC 9610 PatchObject nulls', async () => {
+    const makeReq = mock.method(client, 'makeRequest', async (req: any) => {
+      if (req.methodCalls[0][0] === 'ContactCard/get') {
+        return { methodResponses: [['ContactCard/get', { list: [{ id: 'C1' }] }, 'g']] };
+      }
+      return { methodResponses: [['ContactCard/set', { updated: { C1: null } }, 'u']] };
+    });
+
+    await client.updateContact('C1', { emails: [], phones: [], addresses: [], notes: '' });
+
+    const setCall = makeReq.mock.calls.find((c: any) => c.arguments[0].methodCalls[0][0] === 'ContactCard/set');
+    const update = setCall.arguments[0].methodCalls[0][1].update.C1;
+    assert.deepEqual(update, { emails: null, phones: null, addresses: null, notes: null });
+  });
+
+  it('leaves unspecified fields out of the patch when undefined', async () => {
+    const makeReq = mock.method(client, 'makeRequest', async (req: any) => {
+      if (req.methodCalls[0][0] === 'ContactCard/get') {
+        return { methodResponses: [['ContactCard/get', { list: [{ id: 'C1' }] }, 'g']] };
+      }
+      return { methodResponses: [['ContactCard/set', { updated: { C1: null } }, 'u']] };
+    });
+
+    await client.updateContact('C1', { notes: 'kept', emails: undefined, phones: undefined });
+
+    const setCall = makeReq.mock.calls.find((c: any) => c.arguments[0].methodCalls[0][0] === 'ContactCard/set');
+    const update = setCall.arguments[0].methodCalls[0][1].update.C1;
+    assert.deepEqual(update, { notes: { n0: { note: 'kept' } } });
+  });
+});
+
+// ---------- contacts reads ----------
+
+describe('contacts reads use the contacts primary account', () => {
+  let client: ContactsCalendarClient;
+
+  beforeEach(() => {
+    client = makeClient();
+  });
+
+  it('getContacts uses contactsAccountId for query and get (and AddressBook fallback)', async () => {
+    const makeReq = mock.method(client, 'makeRequest', async (req: any) => {
+      if (req.methodCalls[0][0] === 'ContactCard/query') {
+        return {
+          methodResponses: [
+            ['ContactCard/query', { ids: ['c1'], total: 1 }, 'query'],
+            ['ContactCard/get', { list: [{ id: 'c1' }] }, 'contacts'],
+          ],
+        };
+      }
+      return { methodResponses: [['AddressBook/get', { list: [] }, 'addressbooks']] };
+    });
+
+    await client.getContacts(10);
+    for (const [method, params] of makeReq.mock.calls[0].arguments[0].methodCalls as any[]) {
+      assert.equal(params.accountId, CONTACTS_ACCOUNT, method);
+    }
+
+    let call = 0;
+    const fallbackReq = mock.method(client, 'makeRequest', async () => {
+      call += 1;
+      if (call === 1) throw new Error('JMAP error: unknownMethod');
+      return { methodResponses: [['AddressBook/get', { list: [] }, 'addressbooks']] };
+    });
+    await client.getContacts(10);
+    const fallbackCall = fallbackReq.mock.calls[1].arguments[0].methodCalls[0];
+    assert.equal(fallbackCall[0], 'AddressBook/get');
+    assert.equal(fallbackCall[1].accountId, CONTACTS_ACCOUNT);
+  });
+
+  it('getContactById uses contactsAccountId', async () => {
+    const makeReq = stubMakeRequest(client, {
+      methodResponses: [['ContactCard/get', { list: [{ id: 'C1' }] }, 'contact']],
+    });
+    await client.getContactById('C1');
+    assert.equal(makeReq.mock.calls[0].arguments[0].methodCalls[0][1].accountId, CONTACTS_ACCOUNT);
+  });
+
+  it('searchContacts uses contactsAccountId for query and get', async () => {
+    const makeReq = stubMakeRequest(client, {
+      methodResponses: [
+        ['ContactCard/query', { ids: ['c1'], total: 1 }, 'query'],
+        ['ContactCard/get', { list: [{ id: 'c1' }] }, 'contacts'],
+      ],
+    });
+    await client.searchContacts('Ada');
+    for (const [method, params] of makeReq.mock.calls[0].arguments[0].methodCalls as any[]) {
+      assert.equal(params.accountId, CONTACTS_ACCOUNT, method);
+    }
+  });
+});
+
+describe('getContacts unsupported-only fallback', () => {
+  let client: ContactsCalendarClient;
+
+  beforeEach(() => {
+    client = makeClient();
+  });
+
+  for (const message of ['JMAP request failed: 500 Internal Server Error', 'JMAP error: forbidden - no contacts scope', 'The operation was aborted due to timeout']) {
+    it(`rethrows non-unsupported errors without falling back: ${message}`, async () => {
+      const makeReq = mock.method(client, 'makeRequest', async () => { throw new Error(message); });
+      await assert.rejects(() => client.getContacts(10), (err: Error) => {
+        assert.equal(err.message, message);
+        return true;
+      });
+      assert.equal(makeReq.mock.calls.length, 1);
+    });
+  }
+
+  it('preserves both errors when the unsupported fallback also fails', async () => {
+    let call = 0;
+    mock.method(client, 'makeRequest', async () => {
+      call += 1;
+      if (call === 1) throw new Error('JMAP error: unknownMethod - ContactCard/query unsupported');
+      throw new Error('AddressBook/get rejected: 403 Forbidden');
+    });
+    await assert.rejects(
+      () => client.getContacts(10),
+      (err: Error) => {
+        assert.match(err.message, /unknownMethod/);
+        assert.match(err.message, /AddressBook fallback failed: AddressBook\/get rejected: 403 Forbidden/);
+        return true;
+      },
+    );
+  });
 });
 
 // ---------- deleteContact ----------

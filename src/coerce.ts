@@ -44,17 +44,31 @@ export function redactBearerTokens(input: string): string {
   return out;
 }
 
+function coerceArrayEntries(value: unknown[], paramName = 'value'): string[] {
+  return value.map((entry, index) => {
+    if (typeof entry === 'string') return entry;
+    if (typeof entry === 'number' && Number.isFinite(entry)) return String(entry);
+    throw new McpError(
+      ErrorCode.InvalidParams,
+      `Invalid ${paramName} entry at index ${index}: expected a string, got ${JSON.stringify(entry)}.`,
+    );
+  });
+}
+
 export function coerceStringArray(value: unknown): string[] | undefined {
   if (value === undefined || value === null) return undefined;
-  if (Array.isArray(value)) return value.map(String);
+  if (Array.isArray(value)) return coerceArrayEntries(value);
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   if (!trimmed) return [];
   if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
     try {
       const parsed = JSON.parse(trimmed);
-      if (Array.isArray(parsed)) return parsed.map(String);
-    } catch { /* fall through to comma-split */ }
+      if (Array.isArray(parsed)) return coerceArrayEntries(parsed);
+    } catch (err) {
+      if (err instanceof McpError) throw err;
+      /* fall through to comma-split */
+    }
   }
   return trimmed.split(',').map(s => s.trim()).filter(Boolean);
 }

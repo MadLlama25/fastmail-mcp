@@ -170,8 +170,11 @@ export class WebDAVFilesClient {
         fetch: noRedirectFetch,
       });
       const probeStatus = (probe as any).status ?? (probe as any).statusCode;
-      if (probeStatus !== 404) {
+      if (probeStatus >= 200 && probeStatus < 300) {
         throw new Error(`Remote file already exists: ${segments.join('/')}. Pass overwrite: true to replace it.`);
+      }
+      if (probeStatus !== 404) {
+        throw new Error(`Could not check remote file existence for ${segments.join('/')}: HTTP ${probeStatus}`);
       }
     }
 
