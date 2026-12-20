@@ -172,6 +172,31 @@ describe('parseICalValue', () => {
     ].join('\r\n');
     assert.equal(parseICalValue(both, 'DESCRIPTION'), 'Real event description');
   });
+
+  it('does not treat folded continuation lines that look like BEGIN/END as component boundaries', () => {
+    const foldedBegin = [
+      'BEGIN:VEVENT',
+      'UID:u1',
+      'DESCRIPTION:Notes below',
+      ' BEGIN:VALARM',
+      'SUMMARY:Title after folded text',
+      'END:VEVENT',
+    ].join('\r\n');
+    assert.equal(parseICalValue(foldedBegin, 'SUMMARY'), 'Title after folded text');
+    assert.equal(parseICalValue(foldedBegin, 'DESCRIPTION'), 'Notes belowBEGIN:VALARM');
+
+    const foldedEnd = [
+      'BEGIN:VEVENT',
+      'UID:u1',
+      'DESCRIPTION:Notes below',
+      ' END:VEVENT',
+      'BEGIN:VALARM',
+      'LOCATION:Alarm location',
+      'END:VALARM',
+      'END:VEVENT',
+    ].join('\r\n');
+    assert.equal(parseICalValue(foldedEnd, 'LOCATION'), undefined);
+  });
 });
 
 describe('formatICalDate', () => {
@@ -827,6 +852,23 @@ describe('parseAllICalProperties', () => {
     const results = parseAllICalProperties(vevent, 'ATTENDEE');
     assert.equal(results.length, 1);
     assert.equal(results[0], 'ATTENDEE:bar');
+  });
+
+  it('does not treat folded continuation lines that look like BEGIN/END as component boundaries', () => {
+    const vevent = [
+      'BEGIN:VEVENT',
+      'DESCRIPTION:Notes below',
+      ' END:VEVENT',
+      'BEGIN:VALARM',
+      'ATTENDEE:mailto:alarm@example.com',
+      'END:VALARM',
+      'ATTENDEE:mailto:real@example.com',
+      'SUMMARY:Test',
+      'END:VEVENT',
+    ].join('\r\n');
+    const results = parseAllICalProperties(vevent, 'ATTENDEE');
+    assert.equal(results.length, 1);
+    assert.ok(results[0].includes('real@example.com'));
   });
 });
 

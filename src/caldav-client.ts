@@ -125,9 +125,24 @@ export function findValueBoundary(line: string): number {
  * and VALUE=DATE (KEY;VALUE=DATE:20260319) forms.
  * Also handles line folding (continuation lines starting with space/tab).
  */
+// RFC 5545 folding: any line starting with space or tab is a continuation of
+// the previous content line, so it is never a structural BEGIN/END boundary —
+// even if its text reads " BEGIN:VALARM" or " END:VEVENT".
+function isFoldedContinuation(line: string): boolean {
+  return line.startsWith(' ') || line.startsWith('\t');
+}
+
 function componentRootDepth(lines: string[]): { depth: number; rootType: string | null } {
-  const firstBegin = lines.map(l => l.trim()).find(l => l.startsWith('BEGIN:'));
-  const rootType = firstBegin ? firstBegin.slice('BEGIN:'.length).toUpperCase() : null;
+  let rootType: string | null = null;
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/\r$/, '');
+    if (isFoldedContinuation(line)) continue;
+    const trimmed = line.trim();
+    if (trimmed.startsWith('BEGIN:')) {
+      rootType = trimmed.slice('BEGIN:'.length).toUpperCase();
+      break;
+    }
+  }
   // A VEVENT/VTIMEZONE passed on its own allows depth 1; a full VCALENDAR
   // wrapper places VEVENT properties at depth 2. Bare property lines are 0.
   return { depth: rootType === 'VCALENDAR' ? 2 : (rootType ? 1 : 0), rootType };
@@ -141,6 +156,7 @@ export function parseICalValue(vevent: string, key: string): string | undefined 
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].replace(/\r$/, '');
+    if (isFoldedContinuation(line)) continue;
     const trimmed = line.trim();
     if (trimmed.startsWith('BEGIN:')) { depth++; continue; }
     if (trimmed.startsWith('END:')) { depth = Math.max(0, depth - 1); continue; }
@@ -178,6 +194,7 @@ export function parseAllICalProperties(vevent: string, key: string): string[] {
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].replace(/\r$/, '');
+    if (isFoldedContinuation(line)) continue;
     const trimmed = line.trim();
     if (trimmed.startsWith('BEGIN:')) { depth++; continue; }
     if (trimmed.startsWith('END:')) { depth = Math.max(0, depth - 1); continue; }
