@@ -146,6 +146,32 @@ describe('parseICalValue', () => {
     const vevent = 'DESCRIPTION:This is a long\n description that wraps\nSUMMARY:Test';
     assert.equal(parseICalValue(vevent, 'DESCRIPTION'), 'This is a longdescription that wraps');
   });
+
+  it('skips nested subcomponents like VALARM so alarm properties are not returned', () => {
+    const alarmOnly = [
+      'BEGIN:VEVENT',
+      'UID:u1',
+      'SUMMARY:Meeting',
+      'BEGIN:VALARM',
+      'TRIGGER:-PT15M',
+      'DESCRIPTION:Alarm reminder text',
+      'END:VALARM',
+      'END:VEVENT',
+    ].join('\r\n');
+    assert.equal(parseICalValue(alarmOnly, 'DESCRIPTION'), undefined);
+    assert.equal(parseICalValue(alarmOnly, 'SUMMARY'), 'Meeting');
+
+    const both = [
+      'BEGIN:VEVENT',
+      'UID:u1',
+      'BEGIN:VALARM',
+      'DESCRIPTION:Alarm reminder text',
+      'END:VALARM',
+      'DESCRIPTION:Real event description',
+      'END:VEVENT',
+    ].join('\r\n');
+    assert.equal(parseICalValue(both, 'DESCRIPTION'), 'Real event description');
+  });
 });
 
 describe('formatICalDate', () => {
@@ -2666,5 +2692,76 @@ describe('resolveDisplayName', () => {
   });
   it('falls back on an unresolved DXT config placeholder', () => {
     assert.equal(resolveDisplayName('${user_config.fastmail_caldav_display_name}', 'fb'), 'fb');
+  });
+});
+
+
+describe('recurring guards: RDATE and exception-first ordering', () => {
+  function makeClientWithIcal(ical: string) {
+    const client = new CalDAVCalendarClient({ username: 'test@fastmail.com', password: 'test' });
+    const obj = { url: '/cal/recur.ics', data: ical, etag: '"r1"' };
+    const dav = {
+      login: mock.fn(async () => {}),
+      fetchCalendars: mock.fn(async () => [{ displayName: 'Personal', url: '/cal/personal/' }]),
+      fetchCalendarObjects: mock.fn(async () => [obj]),
+      updateCalendarObject: mock.fn(async () => ({ status: 207 })),
+      deleteCalendarObject: mock.fn(async () => ({ status: 204 })),
+    };
+    (client as any).client = dav;
+    return { client, dav };
+  }
+
+  const exceptionFirst = (recurrenceLine: string) => [
+    'BEGIN:VCALENDAR', 'VERSION:2.0',
+    'BEGIN:VEVENT', 'UID:ef@fm', 'RECURRENCE-ID:20260413T100000Z',
+    'DTSTART:20260413T110000Z', 'DTEND:20260413T120000Z', 'SUMMARY:Moved instance',
+    'END:VEVENT',
+    'BEGIN:VEVENT', 'UID:ef@fm', 'DTSTART:20260406T100000Z', 'DTEND:20260406T110000Z',
+    recurrenceLine, 'SUMMARY:Master event',
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ].join('\r\n');
+
+  for (const recurrenceLine of ['RDATE:20260413T100000Z', 'RRULE:FREQ=WEEKLY;COUNT=10']) {
+    it(`delete requires confirmRecurring for exception-first ${recurrenceLine.split(':')[0]} resources`, async () => {
+      const { client, dav } = makeClientWithIcal(exceptionFirst(recurrenceLine));
+      await assert.rejects(() => client.deleteCalendarEvent('ef@fm'), /confirmRecurring/);
+      assert.equal(dav.deleteCalendarObject.mock.callCount(), 0);
+      await client.deleteCalendarEvent('ef@fm', true);
+      assert.equal(dav.deleteCalendarObject.mock.callCount(), 1);
+    });
+  }
+
+  it('delete requires confirmRecurring for an RDATE-only recurrence', async () => {
+    const ical = [
+      'BEGIN:VCALENDAR', 'VERSION:2.0',
+      'BEGIN:VEVENT', 'UID:rdate@fm', 'DTSTART:20260406T100000Z', 'DTEND:20260406T110000Z',
+      'RDATE:20260413T100000Z', 'SUMMARY:RDATE series',
+      'END:VEVENT', 'END:VCALENDAR',
+    ].join('\r\n');
+    const { client, dav } = makeClientWithIcal(ical);
+    await assert.rejects(() => client.deleteCalendarEvent('rdate@fm'), /confirmRecurring/);
+    assert.equal(dav.deleteCalendarObject.mock.callCount(), 0);
+  });
+
+  it('update patches the master VEVENT when an exception appears first', async () => {
+    const { client, dav } = makeClientWithIcal(exceptionFirst('RRULE:FREQ=WEEKLY;COUNT=10'));
+    await client.updateCalendarEvent('ef@fm', { title: 'Updated master' });
+    const written = dav.updateCalendarObject.mock.calls[0].arguments[0].calendarObject.data;
+    assert.match(written, /SUMMARY:Updated master/);
+    assert.match(written, /SUMMARY:Moved instance/);
+  });
+
+  it('update treats an RDATE-only series with exceptions as recurring and requires confirmRecurring on time change', async () => {
+    const { client, dav } = makeClientWithIcal(exceptionFirst('RDATE:20260413T100000Z'));
+    await assert.rejects(
+      () => client.updateCalendarEvent('ef@fm', { start: '2026-04-07T10:00:00Z', end: '2026-04-07T11:00:00Z' }),
+      /confirmRecurring/,
+    );
+    assert.equal(dav.updateCalendarObject.mock.callCount(), 0);
+    await client.updateCalendarEvent('ef@fm', {
+      start: '2026-04-07T10:00:00Z', end: '2026-04-07T11:00:00Z', confirmRecurring: true,
+    });
+    assert.equal(dav.updateCalendarObject.mock.callCount(), 1);
   });
 });

@@ -25,19 +25,19 @@ export class ContactsCalendarClient extends JmapClient {
       throw new Error('Contacts access not available. This account may not have JMAP contacts permissions enabled. Please check your Fastmail account settings or contact support to enable contacts API access.');
     }
 
-    const session = await this.getSession();
+    const accountId = await this.contactsAccountId();
 
     // Try CardDAV namespace first, then Fastmail specific
     const request: JmapRequest = {
       using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:contacts'],
       methodCalls: [
         ['ContactCard/query', {
-          accountId: session.accountId,
+          accountId,
           limit,
           calculateTotal: true
         }, 'query'],
         ['ContactCard/get', {
-          accountId: session.accountId,
+          accountId,
           '#ids': { resultOf: 'query', name: 'ContactCard/query', path: '/ids' },
           properties: ['id', 'name', 'emails', 'phones', 'addresses', 'notes']
         }, 'contacts']
@@ -48,12 +48,18 @@ export class ContactsCalendarClient extends JmapClient {
       const response = await this.makeRequest(request);
       return this.getQueryResult(response, 0, 1);
     } catch (error) {
-      // Fallback: try to get contacts using AddressBook methods
+      const message = error instanceof Error ? error.message : String(error);
+      // Fall back to AddressBook/get only when ContactCard is unsupported.
+      // Auth/5xx/timeout errors must surface as-is rather than returning
+      // address-book metadata disguised as contacts.
+      if (!/unknownMethod|unknown method|unsupported|not supported|method not found/i.test(message)) {
+        throw error;
+      }
       const fallbackRequest: JmapRequest = {
         using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:contacts'],
         methodCalls: [
           ['AddressBook/get', {
-            accountId: session.accountId
+            accountId
           }, 'addressbooks']
         ]
       };
@@ -63,7 +69,8 @@ export class ContactsCalendarClient extends JmapClient {
         const items = this.getListResult(fallbackResponse, 0);
         return { items };
       } catch (fallbackError) {
-        throw new Error(`Contacts not supported or accessible: ${error instanceof Error ? error.message : String(error)}. Try checking account permissions or enabling contacts API access in Fastmail settings.`);
+        const fallbackMessage = fallbackError instanceof Error ? fallbackError.message : String(fallbackError);
+        throw new Error(`Contacts not supported or accessible: ${message}. AddressBook fallback failed: ${fallbackMessage}. Try checking account permissions or enabling contacts API access in Fastmail settings.`);
       }
     }
   }
@@ -75,13 +82,13 @@ export class ContactsCalendarClient extends JmapClient {
       throw new Error('Contacts access not available. This account may not have JMAP contacts permissions enabled. Please check your Fastmail account settings or contact support to enable contacts API access.');
     }
 
-    const session = await this.getSession();
-    
+    const accountId = await this.contactsAccountId();
+
     const request: JmapRequest = {
       using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:contacts'],
       methodCalls: [
         ['ContactCard/get', {
-          accountId: session.accountId,
+          accountId,
           ids: [id]
         }, 'contact']
       ]
@@ -109,19 +116,19 @@ export class ContactsCalendarClient extends JmapClient {
       throw new Error('Contacts access not available. This account may not have JMAP contacts permissions enabled. Please check your Fastmail account settings or contact support to enable contacts API access.');
     }
 
-    const session = await this.getSession();
+    const accountId = await this.contactsAccountId();
 
     const request: JmapRequest = {
       using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:contacts'],
       methodCalls: [
         ['ContactCard/query', {
-          accountId: session.accountId,
+          accountId,
           filter: { text: query },
           limit,
           calculateTotal: true
         }, 'query'],
         ['ContactCard/get', {
-          accountId: session.accountId,
+          accountId,
           '#ids': { resultOf: 'query', name: 'ContactCard/query', path: '/ids' },
           properties: ['id', 'name', 'emails', 'phones', 'addresses', 'notes']
         }, 'contacts']
@@ -294,8 +301,9 @@ export class ContactsCalendarClient extends JmapClient {
     phones?: Array<{ number: string; label?: string }>;
     addresses?: Array<{ full: string; label?: string }>;
     notes?: string;
-  }): Record<string, any> {
+  }, options: { patch?: boolean } = {}): Record<string, any> {
     const card: Record<string, any> = {};
+    const isPatch = options.patch === true;
 
     if (input.name) {
       const components: Array<{ kind: string; value: string }> = [];
@@ -307,7 +315,8 @@ export class ContactsCalendarClient extends JmapClient {
       };
     }
     const toIdMap = (items: any[] | undefined, prefix: string) => {
-      if (!items?.length) return undefined;
+      if (items === undefined) return undefined;
+      if (items.length === 0) return isPatch ? null : undefined;
       const map: Record<string, any> = {};
       items.forEach((item, i) => { map[`${prefix}${i}`] = item; });
       return map;
@@ -315,10 +324,16 @@ export class ContactsCalendarClient extends JmapClient {
     const emails = toIdMap(input.emails, 'e');
     const phones = toIdMap(input.phones, 'p');
     const addresses = toIdMap(input.addresses, 'a');
-    if (emails) card.emails = emails;
-    if (phones) card.phones = phones;
-    if (addresses) card.addresses = addresses;
-    if (input.notes) card.notes = { n0: { note: input.notes } };
+    if (emails !== undefined) card.emails = emails;
+    if (phones !== undefined) card.phones = phones;
+    if (addresses !== undefined) card.addresses = addresses;
+    if (input.notes !== undefined) {
+      if (input.notes === '') {
+        if (isPatch) card.notes = null;
+      } else {
+        card.notes = { n0: { note: input.notes } };
+      }
+    }
 
     return card;
   }
@@ -373,7 +388,7 @@ export class ContactsCalendarClient extends JmapClient {
     expectState?: string;
   }): Promise<void> {
     const { expectState, ...fields } = patch;
-    const patchObject = this.buildCardProperties(fields);
+    const patchObject = this.buildCardProperties(fields, { patch: true });
     if (Object.keys(patchObject).length === 0) {
       throw new Error('At least one field to update must be provided (name, emails, phones, addresses, or notes)');
     }
@@ -390,7 +405,7 @@ export class ContactsCalendarClient extends JmapClient {
     }
 
     // JMAP PatchObject semantics: each provided top-level field wholly
-    // replaces the stored value (e.g. emails: [] clears all emails).
+    // replaces the stored value; [] / "" clear it (encoded as null).
     const response = await this.makeRequest({
       using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:contacts'],
       methodCalls: [

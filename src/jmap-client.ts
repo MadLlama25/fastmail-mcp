@@ -1,5 +1,6 @@
 import { FastmailAuth } from './auth.js';
 import { validateFastmailUrl } from './url-validation.js';
+import { noRedirectFetch } from './safe-fetch.js';
 import { applyIdentitySignature, autoSignatureEnabled, type IdentitySignature } from './signature.js';
 import { mkdir, realpath, stat, lstat, unlink, open, readlink } from 'fs/promises';
 import { constants } from 'fs';
@@ -7,6 +8,85 @@ import { dirname, resolve, normalize, sep, basename, join } from 'path';
 import { homedir } from 'os';
 
 const MASKED_EMAIL_CAPABILITY = 'https://www.fastmail.com/dev/maskedemail';
+
+const JMAP_REQUEST_TIMEOUT_MS = 30_000;
+const JMAP_MAX_429_RETRIES = 2;
+const JMAP_MAX_RETRY_DELAY_MS = 5_000;
+const DEFAULT_MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
+
+function cancelResponseBody(response: Response): void {
+  try {
+    const result = response.body?.cancel?.();
+    if (result && typeof result.catch === 'function') result.catch(() => {});
+  } catch { /* body already locked/consumed */ }
+}
+
+function retryDelayMs(response: Response, attempt: number): number {
+  const header = response.headers.get('retry-after')?.trim();
+  let delay = 250 * (attempt + 1);
+  if (header) {
+    if (/^\d+(?:\.\d+)?$/.test(header)) {
+      delay = Number(header) * 1000;
+    } else {
+      const timestamp = Date.parse(header);
+      if (!Number.isNaN(timestamp)) delay = Math.max(0, timestamp - Date.now());
+    }
+  }
+  return Math.min(Math.max(0, delay), JMAP_MAX_RETRY_DELAY_MS);
+}
+
+async function jmapFetch(url: string, init: RequestInit): Promise<Response> {
+  for (let attempt = 0; ; attempt++) {
+    const response = await noRedirectFetch(url, {
+      ...init,
+      signal: AbortSignal.timeout(JMAP_REQUEST_TIMEOUT_MS),
+    });
+    if (response.status === 429 && attempt < JMAP_MAX_429_RETRIES) {
+      const delay = retryDelayMs(response, attempt);
+      cancelResponseBody(response);
+      await new Promise(resolve => setTimeout(resolve, delay));
+      continue;
+    }
+    return response;
+  }
+}
+
+async function readResponseBodyWithLimit(response: Response, maxBytes: number, label: string): Promise<Buffer> {
+  const declared = response.headers.get('content-length');
+  if (declared !== null && declared.trim() !== '') {
+    const length = Number(declared);
+    if (Number.isFinite(length) && length > maxBytes) {
+      cancelResponseBody(response);
+      throw new Error(`${label} is ${length} bytes; the limit is ${maxBytes} bytes`);
+    }
+  }
+  if (!response.body) {
+    const buffer = Buffer.from(await response.arrayBuffer());
+    if (buffer.length > maxBytes) {
+      throw new Error(`${label} is ${buffer.length} bytes; the limit is ${maxBytes} bytes`);
+    }
+    return buffer;
+  }
+  const reader = response.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`${label} exceeds the ${maxBytes}-byte limit`);
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
+}
 
 export interface JmapSession {
   apiUrl: string;
@@ -235,13 +315,13 @@ export class JmapClient {
       return this.session;
     }
 
-    const response = await fetch(this.auth.getSessionUrl(), {
+    const response = await jmapFetch(this.auth.getSessionUrl(), {
       method: 'GET',
       headers: this.auth.getAuthHeaders()
     });
 
     if (!response.ok) {
-      throw new Error(`Failed to get session: ${response.statusText}`);
+      throw new Error(`Failed to get session: ${response.status}${response.statusText ? ' ' + response.statusText : ''}`);
     }
 
     const sessionData = await response.json() as any;
@@ -289,14 +369,14 @@ export class JmapClient {
   async makeRequest(request: JmapRequest): Promise<JmapResponse> {
     const session = await this.getSession();
     
-    const response = await fetch(session.apiUrl, {
+    const response = await jmapFetch(session.apiUrl, {
       method: 'POST',
       headers: this.auth.getAuthHeaders(),
       body: JSON.stringify(request)
     });
 
     if (!response.ok) {
-      throw new Error(`JMAP request failed: ${response.statusText}`);
+      throw new Error(`JMAP request failed: ${response.status}${response.statusText ? ' ' + response.statusText : ''}`);
     }
 
     const data = await response.json();
@@ -1673,8 +1753,12 @@ export class JmapClient {
     };
 
     const response = await this.makeRequest(request);
-    const email = this.getListResult(response, 0)[0];
-    return email?.attachments || [];
+    const result = this.getMethodResult(response, 0);
+    const email = result?.list?.[0];
+    if (!email) {
+      throw new Error(`Email with ID '${emailId}' not found`);
+    }
+    return email.attachments || [];
   }
 
   /**
@@ -1846,8 +1930,13 @@ export class JmapClient {
    * path and any consumer that needs the raw bytes (e.g. re-upload targets).
    */
   async fetchAttachmentBuffer(emailId: string, attachmentId: string): Promise<{ buffer: Buffer; url: string; blobId: string; type: string; name: string }> {
+    const session = await this.getSession();
     const info = await this.getAttachmentInfo(emailId, attachmentId);
     const url = await this.downloadAttachment(emailId, attachmentId);
+    const configuredLimit = session.capabilities?.['urn:ietf:params:jmap:core']?.maxSizeDownload;
+    const maxBytes = typeof configuredLimit === 'number' && configuredLimit > 0
+      ? configuredLimit
+      : DEFAULT_MAX_ATTACHMENT_BYTES;
 
     const response = await fetch(url, {
       headers: { 'Authorization': this.auth.getAuthHeaders()['Authorization'] },
@@ -1861,7 +1950,8 @@ export class JmapClient {
       throw new Error(`Download failed: ${response.status} ${response.statusText}`);
     }
 
-    return { buffer: Buffer.from(await response.arrayBuffer()), url, ...info };
+    const buffer = await readResponseBodyWithLimit(response, maxBytes, 'Attachment download');
+    return { buffer, url, ...info };
   }
 
   async downloadAttachmentToFile(emailId: string, attachmentId: string, savePath: string, downloadDir?: string): Promise<{ url: string; bytesWritten: number; savedPath: string }> {
@@ -1934,6 +2024,9 @@ export class JmapClient {
       const st = await handle.stat();
       if (!st.isFile()) {
         throw new Error(`Attachment path must resolve to a regular file within ${allowedDir}.`);
+      }
+      if (st.size > DEFAULT_MAX_ATTACHMENT_BYTES) {
+        throw new Error(`Attachment file is ${st.size} bytes; local attachment reads are limited to ${DEFAULT_MAX_ATTACHMENT_BYTES} bytes`);
       }
       const check = await JmapClient.inspectFd(handle.fd, canonicalAllowed);
       if (!check.inside) {
@@ -2085,6 +2178,15 @@ export class JmapClient {
         });
       } else {
         const canonical = await JmapClient.validateReadPath(input.localPath!, downloadDir);
+        const session = await this.getSession();
+        const maxUpload = session.capabilities?.['urn:ietf:params:jmap:core']?.maxSizeUpload;
+        const st = await stat(canonical);
+        if (st.size > DEFAULT_MAX_ATTACHMENT_BYTES) {
+          throw new Error(`Attachment file is ${st.size} bytes; local attachment reads are limited to ${DEFAULT_MAX_ATTACHMENT_BYTES} bytes`);
+        }
+        if (typeof maxUpload === 'number' && st.size > maxUpload) {
+          throw new Error(`Attachment is ${st.size} bytes; the server's upload limit is ${maxUpload} bytes`);
+        }
         const buffer = await JmapClient.readConfinedFile(canonical, downloadDir);
         const ext = canonical.split('.').pop()?.toLowerCase() ?? '';
         const type = input.type || JmapClient.MIME_BY_EXT[ext] || 'application/octet-stream';
@@ -2267,7 +2369,7 @@ export class JmapClient {
     return includeDrafts ? emails : emails.filter((e: any) => !e.keywords?.$draft);
   }
 
-  async getThreadMetadata(threadId: string): Promise<any[]> {
+  async getThreadMetadata(threadId: string, includeDrafts: boolean = false): Promise<any[]> {
     const session = await this.getSession();
 
     // Resolve threadId — accept either an email ID or a thread ID, mirroring getThread.
@@ -2317,7 +2419,8 @@ export class JmapClient {
       throw new Error(`Thread with ID '${actualThreadId}' not found`);
     }
 
-    return this.getListResult(response, 1);
+    const emails = this.getListResult(response, 1);
+    return includeDrafts ? emails : emails.filter((e: any) => !e.keywords?.$draft);
   }
 
   async getMailboxStats(mailboxId?: string): Promise<any> {
@@ -2337,7 +2440,12 @@ export class JmapClient {
       };
 
       const response = await this.makeRequest(request);
-      return this.getListResult(response, 0)[0];
+      const result = this.getMethodResult(response, 0);
+      const mailbox = result?.list?.[0];
+      if (!mailbox) {
+        throw new Error(`Mailbox not found: ${mailboxId}`);
+      }
+      return mailbox;
     } else {
       // Get stats for all mailboxes
       const mailboxes = await this.getMailboxes();

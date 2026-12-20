@@ -215,7 +215,7 @@ You can install this server as a Desktop Extension for Claude Desktop using the 
   - Parameters: `threadId` (required), `includeDrafts` (optional, include in-progress drafts)
   - Draft messages are **excluded by default** (an in-progress reply is noise when reading a conversation). Set `includeDrafts: true` to include them. Drafts are identified by the `$draft` keyword, so the asymmetry with `search_emails` (which includes drafts by default) is deliberate: a search should still find everything you've written.
 - **get_thread_metadata**: Get all emails in a thread, metadata only. Also accepts an email ID and resolves its parent thread.
-  - Parameters: `threadId` (required), `includeDrafts` (optional)
+  - Parameters: `threadId` (required), `includeDrafts` (optional, include in-progress drafts; excluded by default)
 
 ### Email Statistics & Analytics
 
@@ -248,7 +248,7 @@ You can install this server as a Desktop Extension for Claude Desktop using the 
   - Parameters: `query` (required), `limit` (default: 20, max: 100)
 - **create_contact**: Create a new contact (requires read-write contacts scope on the API token)
   - Parameters: `name` `{given, surname, full}`, `emails` `[{address, label}]`, `phones` `[{number, label}]`, `addresses` `[{full, label}]`, `notes`, `addressBookId` (all optional, but a name or one email is required)
-- **update_contact**: Update an existing contact — each provided field **wholly replaces** the stored value (`emails: []` removes all emails); unspecified fields are untouched
+- **update_contact**: Update an existing contact — each provided field **wholly replaces** the stored value (`emails: []` / `phones: []` / `addresses: []` removes them; `notes: ""` clears the note); unspecified fields are untouched
   - Parameters: `contactId` (required), same fields as create, `expectState` (optional JMAP state precondition)
 - **delete_contact**: Permanently delete a contact (cannot be undone)
   - Parameters: `contactId` (required), `expectState` (optional)
@@ -294,7 +294,7 @@ Many features in this MCP server are inspired by the official [Fastmail JMAP-Sam
 The server uses bearer token authentication with Fastmail's API. API tokens provide secure access without exposing your main account password.
 
 ### Rate Limits
-Fastmail applies rate limits to API requests. The server handles standard rate limiting, but excessive requests may be throttled.
+Fastmail applies rate limits to API requests. JMAP requests use a bounded timeout and retry HTTP 429 responses with a capped `Retry-After` delay; excessive requests may still be throttled.
 
 ## CalDAV Calendar Support
 

@@ -164,6 +164,17 @@ describe('masked authoring through MCP tools', () => {
     });
   });
 
+  it('allows creating an attachment-only draft with no recipients or body', async () => {
+    await client.callTool({ name: 'create_draft', arguments: {
+      attachments: [{ blobId: 'B1', name: 'report.pdf', type: 'application/pdf' }],
+    } });
+    const draft = emails.get('draft-1');
+    assert.ok(draft, 'draft should be created');
+    assert.deepEqual(draft.attachments, [
+      { blobId: 'B1', type: 'application/pdf', name: 'report.pdf', disposition: 'attachment' },
+    ]);
+  });
+
   it('reports the current automatic signature setting on all composing tools', async () => {
     const saved = process.env.FASTMAIL_AUTO_SIGNATURE;
     try {

@@ -9,15 +9,27 @@ import { coerceStrictBool } from './coerce.js';
  * callers keep working unchanged.
  */
 export function confirmationRequired(env: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = env.FASTMAIL_REQUIRE_CONFIRM
-    ?? env.USER_CONFIG_FASTMAIL_REQUIRE_CONFIRM
-    ?? env.USER_CONFIG_fastmail_require_confirm
-    ?? env.fastmail_require_confirm;
-  if (typeof raw !== 'string') return false;
-  const trimmed = raw.trim();
-  // Ignore unresolved DXT config placeholders like "${user_config...}".
-  if (!trimmed || /\$\{[^}]+\}/.test(trimmed)) return false;
-  return ['1', 'true', 'yes', 'on'].includes(trimmed.toLowerCase());
+  const keys = [
+    'FASTMAIL_REQUIRE_CONFIRM',
+    'USER_CONFIG_FASTMAIL_REQUIRE_CONFIRM',
+    'USER_CONFIG_fastmail_require_confirm',
+    'fastmail_require_confirm',
+  ];
+  for (const key of keys) {
+    const raw = env[key];
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    // Skip unset/blank values and unresolved DXT config placeholders like
+    // "${user_config...}" so a later fallback key can still take effect.
+    if (!trimmed || /\$\{[^}]+\}/.test(trimmed)) continue;
+    const normalized = trimmed.toLowerCase();
+    if (['1', 'true', 'yes', 'on'].includes(normalized)) return true;
+    if (['0', 'false', 'no', 'off'].includes(normalized)) return false;
+    // Fail closed on unrecognized non-empty values: a typo such as "treu"
+    // must not silently disable the confirmation gate.
+    return true;
+  }
+  return false;
 }
 
 /**

@@ -125,30 +125,44 @@ export function findValueBoundary(line: string): number {
  * and VALUE=DATE (KEY;VALUE=DATE:20260319) forms.
  * Also handles line folding (continuation lines starting with space/tab).
  */
-export function parseICalValue(vevent: string, key: string): string | undefined {
-  // Match KEY followed by either ; (params) or : (value), capturing the rest
-  const regex = new RegExp(`^(${key}[;:].*)$`, 'm');
-  const match = vevent.match(regex);
-  if (!match) return undefined;
+function componentRootDepth(lines: string[]): { depth: number; rootType: string | null } {
+  const firstBegin = lines.map(l => l.trim()).find(l => l.startsWith('BEGIN:'));
+  const rootType = firstBegin ? firstBegin.slice('BEGIN:'.length).toUpperCase() : null;
+  // A VEVENT/VTIMEZONE passed on its own allows depth 1; a full VCALENDAR
+  // wrapper places VEVENT properties at depth 2. Bare property lines are 0.
+  return { depth: rootType === 'VCALENDAR' ? 2 : (rootType ? 1 : 0), rootType };
+}
 
-  // Strip trailing \r that multiline regex captures on CRLF input
-  let fullLine = match[1].replace(/\r$/, '');
+export function parseICalValue(vevent: string, key: string): string | undefined {
   const lines = vevent.split(/\r?\n/);
-  const matchIdx = lines.findIndex(l => l === fullLine);
-  if (matchIdx >= 0) {
-    for (let i = matchIdx + 1; i < lines.length; i++) {
-      if (lines[i].startsWith(' ') || lines[i].startsWith('\t')) {
-        fullLine += lines[i].substring(1);
+  const regex = new RegExp(`^${key}[;:]`);
+  const allowedDepth = componentRootDepth(lines).depth;
+  let depth = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].replace(/\r$/, '');
+    const trimmed = line.trim();
+    if (trimmed.startsWith('BEGIN:')) { depth++; continue; }
+    if (trimmed.startsWith('END:')) { depth = Math.max(0, depth - 1); continue; }
+    if (depth > allowedDepth) continue;
+    if (!regex.test(line)) continue;
+
+    let fullLine = line;
+    for (let j = i + 1; j < lines.length; j++) {
+      const next = lines[j];
+      if (next.startsWith(' ') || next.startsWith('\t')) {
+        fullLine += next.substring(1);
       } else {
         break;
       }
     }
-  }
 
-  // Use quote-aware colon detection for the parameter/value boundary
-  const colonIdx = findValueBoundary(fullLine);
-  if (colonIdx === -1) return undefined;
-  return fullLine.substring(colonIdx + 1).trim();
+    // Use quote-aware colon detection for the parameter/value boundary
+    const colonIdx = findValueBoundary(fullLine);
+    if (colonIdx === -1) return undefined;
+    return fullLine.substring(colonIdx + 1).trim();
+  }
+  return undefined;
 }
 
 /**
@@ -158,10 +172,16 @@ export function parseICalValue(vevent: string, key: string): string | undefined 
 export function parseAllICalProperties(vevent: string, key: string): string[] {
   const lines = vevent.split(/\r?\n/);
   const regex = new RegExp(`^${key}[;:]`);
+  const allowedDepth = componentRootDepth(lines).depth;
   const results: string[] = [];
+  let depth = 0;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].replace(/\r$/, '');
+    const trimmed = line.trim();
+    if (trimmed.startsWith('BEGIN:')) { depth++; continue; }
+    if (trimmed.startsWith('END:')) { depth = Math.max(0, depth - 1); continue; }
+    if (depth > allowedDepth) continue;
     if (!regex.test(line)) continue;
 
     // Unfold continuation lines
@@ -660,7 +680,7 @@ export function parseICalDuration(duration: string, start: string): string | und
 }
 
 export function parseCalendarObject(obj: DAVCalendarObject, options?: { includeParticipants?: boolean }): CalendarEvent {
-  const vevent = extractVEvent(obj.data || '');
+  const vevent = extractVEvent(normalizeMasterVEventFirst(obj.data || ''));
   if (!vevent) {
     // No VEVENT found — return minimal event
     return {
@@ -1074,6 +1094,10 @@ export function normalizeMasterVEventFirst(icalData: string): string {
   return out;
 }
 
+function isRecurringVEvent(vevent: string | null | undefined): boolean {
+  return !!vevent && (/^RRULE[;:]/m.test(vevent) || /^RDATE[;:]/m.test(vevent));
+}
+
 /**
  * Assert a tsdav write (create/update/delete calendar object) actually succeeded.
  * tsdav returns the raw Response(s) without throwing on 4xx/5xx, so without this
@@ -1423,10 +1447,10 @@ export class CalDAVCalendarClient {
     let data = normalizedData;
 
     // --- Recurring event guard ---
-    const hasRRule = /^RRULE[;:]/m.test(originalVevent);
+    const hasRecurrence = isRecurringVEvent(originalVevent);
     const isTimeChange = fields.start !== undefined || fields.end !== undefined;
 
-    if (hasRRule && isTimeChange) {
+    if (hasRecurrence && isTimeChange) {
       // Find exception VEVENTs (same UID, have RECURRENCE-ID)
       const allVevents = data.match(/BEGIN:VEVENT[\s\S]*?END:VEVENT/g) || [];
       const exceptions = allVevents.filter((v: string) => /^RECURRENCE-ID[;:]/m.test(v));
@@ -1437,7 +1461,16 @@ export class CalDAVCalendarClient {
         const existingStart = parseICalValue(originalVevent, 'DTSTART');
         const newStartRaw = fields.start || (existingStart ? formatICalDate(existingStart) : undefined);
 
-        if (rruleLine && newStartRaw) {
+        if (!rruleLine) {
+          // RDATE-only recurrence cannot be expanded via rrule; require explicit
+          // confirmation before changing times of a series with exceptions.
+          if (!fields.confirmRecurring) {
+            throw new Error(
+              `This recurring event has ${exceptions.length} exception(s). ` +
+              `Changing start/end may invalidate them. Pass confirmRecurring: true to proceed.`
+            );
+          }
+        } else if (newStartRaw) {
           try {
             // Convert offset-bearing timestamps to UTC before passing to rrule
             let dtStartForRrule: string;
@@ -1677,8 +1710,9 @@ export class CalDAVCalendarClient {
       throw new Error(`Calendar event not found: ${eventId}`);
     }
 
-    const vevent = extractVEvent(obj.data || '');
-    const isRecurring = !!vevent && /^RRULE[;:]/m.test(vevent);
+    const normalizedData = normalizeMasterVEventFirst(obj.data || '');
+    const vevent = extractVEvent(normalizedData);
+    const isRecurring = isRecurringVEvent(vevent);
     if (isRecurring && !confirmRecurring) {
       throw new Error(
         `Event '${eventId}' is a recurring event; deleting it removes the entire series. ` +
