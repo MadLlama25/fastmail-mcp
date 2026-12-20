@@ -506,6 +506,30 @@ describe('CalDAVCalendarClient.getCalendarEvents', () => {
     const callArgs = mockDAVClient.fetchCalendarObjects.mock.calls[0].arguments[0];
     assert.equal(callArgs.timeRange, undefined);
   });
+
+  it('splits expanded occurrences without ending at folded END:VEVENT text', async () => {
+    const data = [
+      'BEGIN:VCALENDAR',
+      'BEGIN:VEVENT',
+      'UID:e1',
+      'DESCRIPTION:Notes below',
+      ' END:VEVENT',
+      'DTSTART:20260325T100000Z',
+      'SUMMARY:Occurrence one',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:e1',
+      'DTSTART:20260326T100000Z',
+      'SUMMARY:Occurrence two',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+    const { client } = createMockedClient([{ data, url: '/e.ics' }]);
+    const events = await client.getCalendarEvents(
+      undefined, 50, '2026-03-25T00:00:00Z', '2026-03-27T00:00:00Z',
+    );
+    assert.deepEqual(events.map(e => e.title), ['Occurrence one', 'Occurrence two']);
+  });
 });
 
 describe('validateAndFormatICalDate', () => {
@@ -2593,6 +2617,183 @@ describe('removeOrphanedVTimezones quoted/folded references', () => {
     ].join('\n');
     const out = removeOrphanedVTimezones(data);
     assert.ok(!out.includes('BEGIN:VTIMEZONE'));
+  });
+});
+
+// ---------- folded continuation lines are not structural component boundaries ----------
+
+describe('caldav helpers ignore folded BEGIN/END text', () => {
+  it('extractVEvent does not end at a folded END:VEVENT', () => {
+    const ical = [
+      'BEGIN:VCALENDAR',
+      'BEGIN:VEVENT',
+      'UID:u1',
+      'DESCRIPTION:Notes below',
+      ' END:VEVENT',
+      'SUMMARY:After folded end',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+    const vevent = extractVEvent(ical);
+    assert.ok(vevent);
+    assert.ok(vevent.includes('SUMMARY:After folded end'));
+    assert.ok(vevent.includes(' END:VEVENT'));
+    assert.ok(vevent.endsWith('END:VEVENT'));
+  });
+
+  it('replaceICalProperty ignores folded boundaries when replacing and inserting', () => {
+    const data = [
+      'BEGIN:VCALENDAR',
+      'BEGIN:VEVENT',
+      'UID:u1',
+      'DESCRIPTION:Notes below',
+      ' END:VEVENT',
+      ' BEGIN:VALARM',
+      'SUMMARY:Original',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:u2',
+      'SUMMARY:Second',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\n');
+
+    const replaced = replaceICalProperty(data, 'SUMMARY', 'SUMMARY:Updated');
+    assert.ok(replaced.includes('SUMMARY:Updated'));
+    assert.ok(!replaced.includes('SUMMARY:Original'));
+    assert.ok(replaced.includes('SUMMARY:Second'));
+
+    const inserted = replaceICalProperty(data, 'LOCATION', 'LOCATION:Room A');
+    const lines = inserted.split('\n');
+    const locIdx = lines.indexOf('LOCATION:Room A');
+    assert.ok(locIdx > lines.indexOf('SUMMARY:Original'));
+    assert.equal(lines[locIdx + 1], 'END:VEVENT');
+    assert.equal(lines[lines.length - 2], 'END:VEVENT');
+    assert.equal(lines[lines.length - 1], 'END:VCALENDAR');
+  });
+
+  it('removeAllICalProperties ignores folded boundaries when removing', () => {
+    const data = [
+      'BEGIN:VCALENDAR',
+      'BEGIN:VEVENT',
+      'UID:u1',
+      'DESCRIPTION:Notes below',
+      ' END:VEVENT',
+      'ATTENDEE:mailto:real@example.com',
+      'BEGIN:VALARM',
+      'ATTENDEE:mailto:alarm@example.com',
+      'END:VALARM',
+      'SUMMARY:Keep',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\n');
+    const result = removeAllICalProperties(data, 'ATTENDEE');
+    assert.ok(!result.includes('real@example.com'));
+    assert.ok(result.includes('alarm@example.com'));
+    assert.ok(result.includes('SUMMARY:Keep'));
+    assert.ok(result.includes(' END:VEVENT'));
+
+    const foldedBegin = [
+      'BEGIN:VCALENDAR',
+      'BEGIN:VEVENT',
+      'UID:u1',
+      'DESCRIPTION:Notes below',
+      ' BEGIN:VALARM',
+      'ATTENDEE:mailto:real@example.com',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\n');
+    const second = removeAllICalProperties(foldedBegin, 'ATTENDEE');
+    assert.ok(!second.includes('real@example.com'));
+  });
+
+  it('insertBeforeEndVEvent ignores folded boundaries and inserts before the real END:VEVENT', () => {
+    const data = [
+      'BEGIN:VCALENDAR',
+      'BEGIN:VEVENT',
+      'UID:u1',
+      'DESCRIPTION:Notes below',
+      ' END:VEVENT',
+      ' BEGIN:VALARM',
+      'SUMMARY:Original',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\n');
+    const out = insertBeforeEndVEvent(data, 'LOCATION:Room A');
+    const lines = out.split('\n');
+    const locIdx = lines.indexOf('LOCATION:Room A');
+    assert.ok(locIdx > lines.indexOf('SUMMARY:Original'));
+    assert.equal(lines[locIdx + 1], 'END:VEVENT');
+    assert.ok(lines.includes(' END:VEVENT'));
+    assert.ok(lines.includes(' BEGIN:VALARM'));
+  });
+
+  it('removeOrphanedVTimezones does not treat folded VTIMEZONE text as block boundaries', () => {
+    const data = [
+      'BEGIN:VCALENDAR',
+      'BEGIN:VTIMEZONE',
+      'TZID:Europe/Rome',
+      'END:VTIMEZONE',
+      'BEGIN:VEVENT',
+      'UID:u1',
+      'DESCRIPTION:Notes below',
+      ' BEGIN:VTIMEZONE',
+      'DTSTART;TZID=Europe/Rome:20260320T093000',
+      ' END:VTIMEZONE',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\n');
+    const out = removeOrphanedVTimezones(data);
+    assert.ok(out.includes('BEGIN:VTIMEZONE'));
+    assert.ok(out.includes('TZID:Europe/Rome'));
+  });
+
+  it('removeExceptionVEvents does not end an exception block at a folded END:VEVENT', () => {
+    const data = [
+      'BEGIN:VCALENDAR',
+      'BEGIN:VEVENT',
+      'UID:rec@fm',
+      'DTSTART:20260401T100000Z',
+      'RRULE:FREQ=WEEKLY',
+      'SUMMARY:Master',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:rec@fm',
+      'DESCRIPTION:Notes below',
+      ' END:VEVENT',
+      'RECURRENCE-ID:20260408T100000Z',
+      'SUMMARY:Exception 1',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\n');
+    const result = removeExceptionVEvents(data, [new Date('2026-04-08T10:00:00Z')]);
+    assert.ok(!result.includes('Exception 1'));
+    assert.ok(result.includes('SUMMARY:Master'));
+  });
+
+  it('normalizeMasterVEventFirst handles folded END:VEVENT text inside the exception', () => {
+    const data = [
+      'BEGIN:VCALENDAR',
+      'BEGIN:VEVENT',
+      'UID:u1',
+      'DESCRIPTION:Notes below',
+      ' END:VEVENT',
+      'RECURRENCE-ID:20260327T093000Z',
+      'SUMMARY:Moved instance',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:u1',
+      'RRULE:FREQ=WEEKLY',
+      'SUMMARY:Weekly',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\n');
+    const out = normalizeMasterVEventFirst(data);
+    const first = extractVEvent(out) || '';
+    assert.ok(/^RRULE/m.test(first), 'master should now be first');
+    assert.ok(out.includes('Moved instance'));
+    assert.ok(out.includes(' END:VEVENT'));
+    assert.equal(out.split('\n').length, data.split('\n').length);
   });
 });
 
