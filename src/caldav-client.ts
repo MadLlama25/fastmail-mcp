@@ -95,9 +95,64 @@ export function normalizeTimeZone(value: string): string {
   return tz;
 }
 
+// RFC 5545 folding: any line starting with space or tab is a continuation of
+// the previous content line, so it is never a structural BEGIN/END boundary —
+// even if its text reads " BEGIN:VALARM" or " END:VEVENT".
+function isFoldedContinuation(line: string): boolean {
+  return line.startsWith(' ') || line.startsWith('\t');
+}
+
+interface ICalComponentSpan {
+  /** Character offset of the first character of the BEGIN line. */
+  start: number;
+  /** Character offset one past the last character of the END line (no newline). */
+  end: number;
+  /** Exact source slice for this component block. */
+  text: string;
+}
+
+/**
+ * Find BEGIN:<name> ... END:<name> component blocks, ignoring folded
+ * continuation lines as structural boundaries and tracking nesting of the same
+ * component via depth. Offsets refer to the original string so callers can
+ * reorder or splice blocks without rewriting line endings.
+ */
+function findICalComponentSpans(data: string, componentName: string): ICalComponentSpan[] {
+  const beginTag = `BEGIN:${componentName}`;
+  const endTag = `END:${componentName}`;
+  const spans: ICalComponentSpan[] = [];
+  let depth = 0;
+  let blockStart = -1;
+  let lineStart = 0;
+
+  while (lineStart < data.length) {
+    let lineEnd = data.indexOf('\n', lineStart);
+    const nextLineStart = lineEnd === -1 ? data.length : lineEnd + 1;
+    if (lineEnd === -1) lineEnd = data.length;
+    let contentEnd = lineEnd;
+    if (contentEnd > lineStart && data[contentEnd - 1] === '\r') contentEnd--;
+    const line = data.slice(lineStart, contentEnd);
+
+    if (!isFoldedContinuation(line)) {
+      const trimmed = line.trim();
+      if (trimmed === beginTag) {
+        depth++;
+        if (depth === 1) blockStart = lineStart;
+      } else if (trimmed === endTag) {
+        if (depth > 0) depth--;
+        if (depth === 0 && blockStart !== -1) {
+          spans.push({ start: blockStart, end: contentEnd, text: data.slice(blockStart, contentEnd) });
+          blockStart = -1;
+        }
+      }
+    }
+    lineStart = nextLineStart;
+  }
+  return spans;
+}
+
 export function extractVEvent(data: string): string | null {
-  const match = data.match(/BEGIN:VEVENT[\s\S]*?END:VEVENT/);
-  return match ? match[0] : null;
+  return findICalComponentSpans(data, 'VEVENT')[0]?.text ?? null;
 }
 
 /**
@@ -125,13 +180,6 @@ export function findValueBoundary(line: string): number {
  * and VALUE=DATE (KEY;VALUE=DATE:20260319) forms.
  * Also handles line folding (continuation lines starting with space/tab).
  */
-// RFC 5545 folding: any line starting with space or tab is a continuation of
-// the previous content line, so it is never a structural BEGIN/END boundary —
-// even if its text reads " BEGIN:VALARM" or " END:VEVENT".
-function isFoldedContinuation(line: string): boolean {
-  return line.startsWith(' ') || line.startsWith('\t');
-}
-
 function componentRootDepth(lines: string[]): { depth: number; rootType: string | null } {
   let rootType: string | null = null;
   for (const rawLine of lines) {
@@ -375,12 +423,13 @@ export function replaceICalProperty(icalData: string, key: string, newLine: stri
   const lineEnding = detectLineEnding(icalData);
   const lines = icalData.split(/\r?\n/);
 
-  const veventStart = lines.findIndex(l => l.trim() === 'BEGIN:VEVENT');
+  const veventStart = lines.findIndex(l => !isFoldedContinuation(l) && l.trim() === 'BEGIN:VEVENT');
   if (veventStart === -1) throw new Error('replaceICalProperty: BEGIN:VEVENT not found');
 
   let veventEnd = -1;
   let depth = 0;
   for (let i = veventStart; i < lines.length; i++) {
+    if (isFoldedContinuation(lines[i])) continue;
     const trimmed = lines[i].trim();
     if (trimmed.startsWith('BEGIN:')) depth++;
     if (trimmed.startsWith('END:')) {
@@ -399,6 +448,7 @@ export function replaceICalProperty(icalData: string, key: string, newLine: stri
   let nestDepth = 0;
 
   for (let i = veventStart + 1; i < veventEnd; i++) {
+    if (isFoldedContinuation(lines[i])) continue;
     const trimmed = lines[i].trim();
     if (trimmed.startsWith('BEGIN:')) { nestDepth++; continue; }
     if (trimmed.startsWith('END:')) { nestDepth--; continue; }
@@ -424,6 +474,7 @@ export function replaceICalProperty(icalData: string, key: string, newLine: stri
     // RFC 5545 ABNF is `eventprop *alarmc`, so properties must precede alarms.
     let insertAt = veventEnd;
     for (let i = veventStart + 1; i < veventEnd; i++) {
+      if (isFoldedContinuation(lines[i])) continue;
       if (lines[i].trim().startsWith('BEGIN:')) { insertAt = i; break; }
     }
     const newLines = newLine.split(/\r?\n/);
@@ -443,12 +494,13 @@ export function removeAllICalProperties(icalData: string, key: string): string {
   const lineEnding = detectLineEnding(icalData);
   const lines = icalData.split(/\r?\n/);
 
-  const veventStart = lines.findIndex(l => l.trim() === 'BEGIN:VEVENT');
+  const veventStart = lines.findIndex(l => !isFoldedContinuation(l) && l.trim() === 'BEGIN:VEVENT');
   if (veventStart === -1) throw new Error('removeAllICalProperties: BEGIN:VEVENT not found');
 
   let veventEnd = -1;
   let depth = 0;
   for (let i = veventStart; i < lines.length; i++) {
+    if (isFoldedContinuation(lines[i])) continue;
     const trimmed = lines[i].trim();
     if (trimmed.startsWith('BEGIN:')) depth++;
     if (trimmed.startsWith('END:')) {
@@ -467,6 +519,7 @@ export function removeAllICalProperties(icalData: string, key: string): string {
   let nestDepth = 0;
 
   for (let i = veventStart + 1; i < veventEnd; i++) {
+    if (isFoldedContinuation(lines[i])) continue;
     const trimmed = lines[i].trim();
     if (trimmed.startsWith('BEGIN:')) { nestDepth++; continue; }
     if (trimmed.startsWith('END:')) { nestDepth--; continue; }
@@ -500,13 +553,14 @@ export function insertBeforeEndVEvent(icalData: string, newLine: string): string
   const lineEnding = detectLineEnding(icalData);
   const lines = icalData.split(/\r?\n/);
 
-  const veventStart = lines.findIndex(l => l.trim() === 'BEGIN:VEVENT');
+  const veventStart = lines.findIndex(l => !isFoldedContinuation(l) && l.trim() === 'BEGIN:VEVENT');
   if (veventStart === -1) throw new Error('insertBeforeEndVEvent: BEGIN:VEVENT not found');
 
   let veventEnd = -1;
   let firstSubComponent = -1;
   let depth = 0;
   for (let i = veventStart; i < lines.length; i++) {
+    if (isFoldedContinuation(lines[i])) continue;
     const trimmed = lines[i].trim();
     if (trimmed.startsWith('BEGIN:')) {
       depth++;
@@ -540,10 +594,12 @@ export function removeOrphanedVTimezones(icalData: string): string {
   // Find all VTIMEZONE blocks and their TZIDs
   const tzBlocks: Array<{ tzid: string; start: number; end: number }> = [];
   for (let i = 0; i < lines.length; i++) {
+    if (isFoldedContinuation(lines[i])) continue;
     if (lines[i].trim() === 'BEGIN:VTIMEZONE') {
       const blockStart = i;
       let blockEnd = -1;
       for (let j = i + 1; j < lines.length; j++) {
+        if (isFoldedContinuation(lines[j])) continue;
         if (lines[j].trim() === 'END:VTIMEZONE') {
           blockEnd = j;
           break;
@@ -564,8 +620,10 @@ export function removeOrphanedVTimezones(icalData: string): string {
   const nonTzLines: string[] = [];
   let inTz = false;
   for (let i = 0; i < lines.length; i++) {
-    if (lines[i].trim() === 'BEGIN:VTIMEZONE') { inTz = true; continue; }
-    if (lines[i].trim() === 'END:VTIMEZONE') { inTz = false; continue; }
+    if (!isFoldedContinuation(lines[i])) {
+      if (lines[i].trim() === 'BEGIN:VTIMEZONE') { inTz = true; continue; }
+      if (lines[i].trim() === 'END:VTIMEZONE') { inTz = false; continue; }
+    }
     if (!inTz) nonTzLines.push(lines[i]);
   }
   // Unfold before scanning so a reference split across a folded line isn't
@@ -600,9 +658,11 @@ export function removeExceptionVEvents(icalData: string, orphanedRecurrenceIds: 
   // Find all VEVENT blocks
   const veventBlocks: Array<{ start: number; end: number; recurrenceId?: string }> = [];
   for (let i = 0; i < lines.length; i++) {
+    if (isFoldedContinuation(lines[i])) continue;
     if (lines[i].trim() === 'BEGIN:VEVENT') {
       const blockStart = i;
       for (let j = i + 1; j < lines.length; j++) {
+        if (isFoldedContinuation(lines[j])) continue;
         if (lines[j].trim() === 'END:VEVENT') {
           // Extract RECURRENCE-ID using parseICalValue for consistency
           // with the orphan detection code path (handles unfolding)
@@ -1097,18 +1157,16 @@ export function parseICalDateAsUTC(iso: string): Date {
  * (and the recurring-event guard skipped) instead of the master.
  */
 export function normalizeMasterVEventFirst(icalData: string): string {
-  const vevents = icalData.match(/BEGIN:VEVENT[\s\S]*?END:VEVENT/g) || [];
-  if (vevents.length < 2) return icalData;
-  const first = vevents[0];
-  if (!first || !/^RECURRENCE-ID[;:]/m.test(first)) return icalData;
-  const master = vevents.find(v => !/^RECURRENCE-ID[;:]/m.test(v));
+  const spans = findICalComponentSpans(icalData, 'VEVENT');
+  if (spans.length < 2) return icalData;
+  const first = spans[0];
+  if (!/^RECURRENCE-ID[;:]/m.test(first.text)) return icalData;
+  const master = spans.find(span => !/^RECURRENCE-ID[;:]/m.test(span.text));
   if (!master) return icalData;
-  // Swap the two blocks. Function replacements avoid `$`-pattern expansion.
-  const SENTINEL = '\u0000MASTER-VEVENT\u0000';
-  let out = icalData.replace(master, () => SENTINEL);
-  out = out.replace(first, () => master);
-  out = out.replace(SENTINEL, () => first);
-  return out;
+  // Swap the two blocks in place, preserving all surrounding text and line endings.
+  return icalData.slice(0, first.start) + master.text +
+    icalData.slice(first.end, master.start) + first.text +
+    icalData.slice(master.end);
 }
 
 function isRecurringVEvent(vevent: string | null | undefined): boolean {
@@ -1228,7 +1286,7 @@ export class CalDAVCalendarClient {
         // RFC 4791 section 9.6.5: the server applies RRULE/RDATE/EXDATE and
         // overridden instances, converts zoned date-times to UTC, and returns
         // one VEVENT per occurrence (possibly many in the same resource).
-        const vevents = (obj.data || '').match(/BEGIN:VEVENT[\s\S]*?END:VEVENT/g) || [];
+        const vevents = findICalComponentSpans(obj.data || '', 'VEVENT').map(span => span.text);
         for (const vevent of vevents) {
           if (parseICalValue(vevent, 'RRULE') || parseICalValue(vevent, 'RDATE')) {
             throw new Error('CalDAV server returned an unexpanded recurrence for a bounded query');
@@ -1469,7 +1527,7 @@ export class CalDAVCalendarClient {
 
     if (hasRecurrence && isTimeChange) {
       // Find exception VEVENTs (same UID, have RECURRENCE-ID)
-      const allVevents = data.match(/BEGIN:VEVENT[\s\S]*?END:VEVENT/g) || [];
+      const allVevents = findICalComponentSpans(data, 'VEVENT').map(span => span.text);
       const exceptions = allVevents.filter((v: string) => /^RECURRENCE-ID[;:]/m.test(v));
 
       if (exceptions.length > 0) {
