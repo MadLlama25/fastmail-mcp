@@ -5,14 +5,14 @@ name: Create Tag
 # are scoped to a single work branch). The repo-scoped GITHUB_TOKEN can.
 #
 # When to use this vs. the automatic path: normally, merging a version bump to
-# main is enough — "Build and Release DXT" sees the untagged version and, after
+# main is enough — "Build and Release MCPB" sees the untagged version and, after
 # tests/secret-scan/boot-smoke pass, tags and publishes on its own. Use THIS
 # workflow only when you need the tag created out-of-band (the version bump is
 # not landing on main, or the tag must exist before the release run).
 #
 # Consequences of tagging here first:
 #   - A tag pushed with GITHUB_TOKEN does not itself trigger "Build and Release
-#     DXT" (GitHub suppresses recursive workflow triggers), so after this
+#     MCPB" (GitHub suppresses recursive workflow triggers), so after this
 #     completes you must dispatch that workflow on the new tag to publish.
 #   - Because the tag now already exists, if that same version bump later lands
 #     on main it will NOT auto-release (the release job's decide step finds the

@@ -1,4 +1,4 @@
-import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
+import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 
 // Some MCP clients (e.g. Claude Cowork as of 2026-04-08, issue #54) stringify
 // structured params before dispatch. These helpers coerce such values back to
@@ -48,8 +48,8 @@ function coerceArrayEntries(value: unknown[], paramName = 'value'): string[] {
   return value.map((entry, index) => {
     if (typeof entry === 'string') return entry;
     if (typeof entry === 'number' && Number.isFinite(entry)) return String(entry);
-    throw new McpError(
-      ErrorCode.InvalidParams,
+    throw new ProtocolError(
+      ProtocolErrorCode.InvalidParams,
       `Invalid ${paramName} entry at index ${index}: expected a string, got ${JSON.stringify(entry)}.`,
     );
   });
@@ -66,7 +66,7 @@ export function coerceStringArray(value: unknown): string[] | undefined {
       const parsed = JSON.parse(trimmed);
       if (Array.isArray(parsed)) return coerceArrayEntries(parsed);
     } catch (err) {
-      if (err instanceof McpError) throw err;
+      if (err instanceof ProtocolError) throw err;
       /* fall through to comma-split */
     }
   }
@@ -108,8 +108,8 @@ export function coerceStrictBool(value: unknown, paramName: string): boolean | u
     if (normalized === 'true') return true;
     if (normalized === 'false') return false;
   }
-  throw new McpError(
-    ErrorCode.InvalidParams,
+  throw new ProtocolError(
+    ProtocolErrorCode.InvalidParams,
     `Invalid value for "${paramName}": expected true or false, got ${JSON.stringify(value)}. Use a boolean or the string "true"/"false".`,
   );
 }

@@ -1,12 +1,6 @@
 #!/usr/bin/env node
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import {
-  CallToolRequestSchema,
-  ErrorCode,
-  ListToolsRequestSchema,
-  McpError,
-} from '@modelcontextprotocol/sdk/types.js';
+import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
+import { Server, ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import { FastmailAuth, FastmailConfig } from './auth.js';
 import { JmapClient, QueryResult, PostSendCleanupError } from './jmap-client.js';
 import { ContactsCalendarClient } from './contacts-calendar.js';
@@ -62,8 +56,8 @@ function getAuthConfig(): FastmailConfig {
   ]);
   const apiToken = tokenInfo.value;
   if (!apiToken) {
-    throw new McpError(
-      ErrorCode.InvalidRequest,
+    throw new ProtocolError(
+      ProtocolErrorCode.InvalidRequest,
       'FASTMAIL_API_TOKEN environment variable is required'
     );
   }
@@ -215,7 +209,7 @@ function formatQueryResult(result: QueryResult): string {
   return JSON.stringify(items, null, 2);
 }
 
-server.setRequestHandler(ListToolsRequestSchema, async () => {
+server.setRequestHandler('tools/list', async () => {
   const signaturesEnabled = autoSignatureEnabled();
   const signatureNote = signaturesEnabled
     ? ' Automatic signatures are enabled (FASTMAIL_AUTO_SIGNATURE). The sending identity\'s configured signature is appended only if nonblank for the body part\'s format. Avoid duplicate sign-offs in signed parts.'
@@ -1625,7 +1619,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
   };
 });
 
-server.setRequestHandler(CallToolRequestSchema, async (request) => {
+server.setRequestHandler('tools/call', async (request) => {
   const { name, arguments: args } = request.params;
 
   try {
@@ -1656,7 +1650,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'get_mailbox_by_name': {
         const { path } = (args ?? {}) as any;
         if (!path || typeof path !== 'string') {
-          throw new McpError(ErrorCode.InvalidParams, 'path is required and must be a non-empty string');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'path is required and must be a non-empty string');
         }
         const mailbox = await client.getMailboxByName(path);
         return {
@@ -1672,10 +1666,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'create_mailbox': {
         const { name: mailboxName, parentId } = (args ?? {}) as any;
         if (!mailboxName || typeof mailboxName !== 'string') {
-          throw new McpError(ErrorCode.InvalidParams, 'name is required and must be a non-empty string');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'name is required and must be a non-empty string');
         }
         if (mailboxName.includes('/')) {
-          throw new McpError(ErrorCode.InvalidParams, 'name must not contain "/" — pass a leaf name and use parentId to nest');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'name must not contain "/" — pass a leaf name and use parentId to nest');
         }
         const newId = await client.createMailbox(mailboxName, parentId ?? null);
         return {
@@ -1719,7 +1713,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'get_email': {
         const { emailId } = args as any;
         if (!emailId) {
-          throw new McpError(ErrorCode.InvalidParams, 'emailId is required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'emailId is required');
         }
         const email = await client.getEmailById(emailId);
         return {
@@ -1735,7 +1729,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'get_email_metadata': {
         const { emailId } = (args ?? {}) as any;
         if (!emailId) {
-          throw new McpError(ErrorCode.InvalidParams, 'emailId is required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'emailId is required');
         }
         const email = await client.getEmailMetadata(emailId);
         return {
@@ -1753,13 +1747,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const { to: toArray, cc, bcc, replyTo } = coerceRecipients(args as any);
         requireConfirmation((args as any).confirm, 'send this email');
         if (!toArray || toArray.length === 0) {
-          throw new McpError(ErrorCode.InvalidParams, 'to field is required and must be a non-empty array');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'to field is required and must be a non-empty array');
         }
         if (!subject) {
-          throw new McpError(ErrorCode.InvalidParams, 'subject is required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'subject is required');
         }
         if (!textBody && !htmlBody) {
-          throw new McpError(ErrorCode.InvalidParams, 'Either textBody or htmlBody is required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Either textBody or htmlBody is required');
         }
 
         const submissionId = await client.sendEmail({
@@ -1796,10 +1790,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const shouldSend = shouldSendReply(send);
         if (shouldSend) requireConfirmation((args as any).confirm, 'send this reply');
         if (!originalEmailId) {
-          throw new McpError(ErrorCode.InvalidParams, 'originalEmailId is required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'originalEmailId is required');
         }
         if (shouldSend && !textBody && !htmlBody) {
-          throw new McpError(ErrorCode.InvalidParams, 'Either textBody or htmlBody is required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Either textBody or htmlBody is required');
         }
 
         // Fetch the original email to get threading headers
@@ -1808,7 +1802,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         // Build threading headers
         const originalMessageId = originalEmail.messageId?.[0];
         if (!originalMessageId) {
-          throw new McpError(ErrorCode.InternalError, 'Original email does not have a Message-ID; cannot thread reply');
+          throw new ProtocolError(ProtocolErrorCode.InternalError, 'Original email does not have a Message-ID; cannot thread reply');
         }
 
         const inReplyToHeader = [originalMessageId];
@@ -1828,7 +1822,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const replyRecipients = resolveReplyRecipients(toArray, originalEmail);
 
         if (replyRecipients.length === 0) {
-          throw new McpError(ErrorCode.InvalidParams, 'Could not determine reply recipient. Please provide "to" explicitly.');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Could not determine reply recipient. Please provide "to" explicitly.');
         }
 
         const replyParams = {
@@ -1875,7 +1869,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const { to, cc, bcc, replyTo } = coerceRecipients(args as any);
 
         if (!to?.length && !subject && !textBody && !htmlBody && !attachments?.length) {
-          throw new McpError(ErrorCode.InvalidParams, 'At least one of to, subject, textBody, htmlBody, or attachments must be provided');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'At least one of to, subject, textBody, htmlBody, or attachments must be provided');
         }
 
         const emailId = await client.createDraft({
@@ -1915,7 +1909,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const { emailId, from, subject, textBody, htmlBody } = args as any;
         const { to, cc, bcc, replyTo } = coerceRecipients(args as any);
         if (!emailId) {
-          throw new McpError(ErrorCode.InvalidParams, 'emailId is required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'emailId is required');
         }
 
         const newEmailId = await client.updateDraft(emailId, {
@@ -1945,7 +1939,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const { emailId } = args as any;
         requireConfirmation((args as any).confirm, 'send this draft');
         if (!emailId) {
-          throw new McpError(ErrorCode.InvalidParams, 'emailId is required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'emailId is required');
         }
 
         const submissionId = await client.sendDraft(emailId);
@@ -1963,7 +1957,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'search_emails': {
         const { query, limit, ascending, excludeDrafts } = args as any;
         if (!query) {
-          throw new McpError(ErrorCode.InvalidParams, 'query is required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'query is required');
         }
         const validLimit = Math.min(Math.max(Number(limit) || 20, 1), 100);
         const result = await client.searchEmails(query, validLimit, coerceStrictBool(ascending, 'ascending') ?? false, coerceStrictBool(excludeDrafts, 'excludeDrafts') ?? false);
@@ -1980,7 +1974,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'search_emails_metadata': {
         const { query, limit, ascending } = (args ?? {}) as any;
         if (!query) {
-          throw new McpError(ErrorCode.InvalidParams, 'query is required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'query is required');
         }
         const validLimit = Math.min(Math.max(Number(limit) || 20, 1), 100);
         const result = await client.searchEmailsMetadata(query, validLimit, coerceStrictBool(ascending, 'ascending') ?? false);
@@ -2011,7 +2005,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'get_contact': {
         const { contactId } = args as any;
         if (!contactId) {
-          throw new McpError(ErrorCode.InvalidParams, 'contactId is required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'contactId is required');
         }
         const contactsClient = initializeContactsCalendarClient();
         const contact = await contactsClient.getContactById(contactId);
@@ -2028,7 +2022,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'search_contacts': {
         const { query, limit } = args as any;
         if (!query) {
-          throw new McpError(ErrorCode.InvalidParams, 'query is required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'query is required');
         }
         const contactsClient = initializeContactsCalendarClient();
         const result = await contactsClient.searchContacts(query, clampLimit(limit, 20, 100));
@@ -2066,7 +2060,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'update_contact': {
         const { contactId, name, emails, phones, addresses, notes, expectState } = args as any;
         if (!contactId) {
-          throw new McpError(ErrorCode.InvalidParams, 'contactId is required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'contactId is required');
         }
         const contactsClient = initializeContactsCalendarClient();
         await contactsClient.updateContact(contactId, { name, emails, phones, addresses, notes, expectState });
@@ -2084,7 +2078,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const { contactId, expectState } = args as any;
         requireConfirmation((args as any).confirm, 'delete this contact');
         if (!contactId) {
-          throw new McpError(ErrorCode.InvalidParams, 'contactId is required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'contactId is required');
         }
         const contactsClient = initializeContactsCalendarClient();
         await contactsClient.deleteContact(contactId, expectState);
@@ -2101,7 +2095,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'list_calendars': {
         const davClient = initializeCalDAVClient();
         if (!davClient) {
-          throw new McpError(ErrorCode.InvalidRequest, 'CalDAV not configured. Set FASTMAIL_CALDAV_USERNAME and FASTMAIL_CALDAV_PASSWORD.');
+          throw new ProtocolError(ProtocolErrorCode.InvalidRequest, 'CalDAV not configured. Set FASTMAIL_CALDAV_USERNAME and FASTMAIL_CALDAV_PASSWORD.');
         }
         const calendars = await davClient.getCalendars();
         return { content: [{ type: 'text', text: JSON.stringify(calendars, null, 2) }] };
@@ -2115,7 +2109,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         // do a parity pass with CalDAV implementation, and test against live Fastmail.
         const davClient = initializeCalDAVClient();
         if (!davClient) {
-          throw new McpError(ErrorCode.InvalidRequest, 'CalDAV not configured. Set FASTMAIL_CALDAV_USERNAME and FASTMAIL_CALDAV_PASSWORD.');
+          throw new ProtocolError(ProtocolErrorCode.InvalidRequest, 'CalDAV not configured. Set FASTMAIL_CALDAV_USERNAME and FASTMAIL_CALDAV_PASSWORD.');
         }
         const events = await davClient.getCalendarEvents(calendarId, clampLimit(limit, 50, 500), startDate, endDate);
         return { content: [{ type: 'text', text: JSON.stringify(events, null, 2) }] };
@@ -2124,11 +2118,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'get_calendar_event': {
         const { eventId } = args as any;
         if (!eventId) {
-          throw new McpError(ErrorCode.InvalidParams, 'eventId is required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'eventId is required');
         }
         const davClient = initializeCalDAVClient();
         if (!davClient) {
-          throw new McpError(ErrorCode.InvalidRequest, 'CalDAV not configured. Set FASTMAIL_CALDAV_USERNAME and FASTMAIL_CALDAV_PASSWORD.');
+          throw new ProtocolError(ProtocolErrorCode.InvalidRequest, 'CalDAV not configured. Set FASTMAIL_CALDAV_USERNAME and FASTMAIL_CALDAV_PASSWORD.');
         }
         const event = await davClient.getCalendarEventById(eventId);
         return { content: [{ type: 'text', text: JSON.stringify(event, null, 2) }] };
@@ -2137,11 +2131,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'create_calendar_event': {
         const { calendarId, title, description, start, end, location, transparency, timeZone, participants } = args as any;
         if (!calendarId || !title || !start || !end) {
-          throw new McpError(ErrorCode.InvalidParams, 'calendarId, title, start, and end are required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'calendarId, title, start, and end are required');
         }
         const davClient = initializeCalDAVClient();
         if (!davClient) {
-          throw new McpError(ErrorCode.InvalidRequest, 'CalDAV not configured. Set FASTMAIL_CALDAV_USERNAME and FASTMAIL_CALDAV_PASSWORD.');
+          throw new ProtocolError(ProtocolErrorCode.InvalidRequest, 'CalDAV not configured. Set FASTMAIL_CALDAV_USERNAME and FASTMAIL_CALDAV_PASSWORD.');
         }
         const eventId = await davClient.createCalendarEvent({
           calendarId, title, description, start, end, location, transparency, timeZone, participants,
@@ -2152,15 +2146,15 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'update_calendar_event': {
         const { eventId, title, description, start, end, location, transparency, timeZone, participants, clearFields, confirmRecurring } = args as any;
         if (!eventId) {
-          throw new McpError(ErrorCode.InvalidParams, 'eventId is required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'eventId is required');
         }
         const hasClearFields = Array.isArray(clearFields) && clearFields.length > 0;
         if (title === undefined && description === undefined && start === undefined && end === undefined && location === undefined && transparency === undefined && participants === undefined && !hasClearFields) {
-          throw new McpError(ErrorCode.InvalidParams, 'At least one field to update must be provided (title, description, start, end, location, transparency, participants, or clearFields)');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'At least one field to update must be provided (title, description, start, end, location, transparency, participants, or clearFields)');
         }
         const davClient = initializeCalDAVClient();
         if (!davClient) {
-          throw new McpError(ErrorCode.InvalidRequest, 'CalDAV not configured. Set FASTMAIL_CALDAV_USERNAME and FASTMAIL_CALDAV_PASSWORD.');
+          throw new ProtocolError(ProtocolErrorCode.InvalidRequest, 'CalDAV not configured. Set FASTMAIL_CALDAV_USERNAME and FASTMAIL_CALDAV_PASSWORD.');
         }
         // Coerce confirmRecurring — a lenient client sending the string "false"
         // would otherwise read as truthy and authorize destructive pruning of
@@ -2177,11 +2171,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const { eventId, confirmRecurring } = args as any;
         requireConfirmation((args as any).confirm, 'delete this calendar event');
         if (!eventId) {
-          throw new McpError(ErrorCode.InvalidParams, 'eventId is required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'eventId is required');
         }
         const davClient = initializeCalDAVClient();
         if (!davClient) {
-          throw new McpError(ErrorCode.InvalidRequest, 'CalDAV not configured. Set FASTMAIL_CALDAV_USERNAME and FASTMAIL_CALDAV_PASSWORD.');
+          throw new ProtocolError(ProtocolErrorCode.InvalidRequest, 'CalDAV not configured. Set FASTMAIL_CALDAV_USERNAME and FASTMAIL_CALDAV_PASSWORD.');
         }
         await davClient.deleteCalendarEvent(eventId, coerceStrictBool(confirmRecurring, 'confirmRecurring') ?? false);
         return { content: [{ type: 'text', text: `Calendar event deleted. Event ID: ${eventId}` }] };
@@ -2220,7 +2214,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         // Coerce so a stringified "false" from a lenient client doesn't read as truthy.
         const read = coerceStrictBool((args as any).read, 'read') ?? true;
         if (!emailId) {
-          throw new McpError(ErrorCode.InvalidParams, 'emailId is required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'emailId is required');
         }
         const client = initializeClient();
         await client.markEmailRead(emailId, read);
@@ -2238,7 +2232,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const { emailId } = args as any;
         const pinned = coerceStrictBool((args as any).pinned, 'pinned') ?? true;
         if (!emailId) {
-          throw new McpError(ErrorCode.InvalidParams, 'emailId is required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'emailId is required');
         }
         const client = initializeClient();
         await client.pinEmail(emailId, pinned);
@@ -2256,7 +2250,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const { emailId } = args as any;
         requireConfirmation((args as any).confirm, 'delete this email');
         if (!emailId) {
-          throw new McpError(ErrorCode.InvalidParams, 'emailId is required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'emailId is required');
         }
         const client = initializeClient();
         await client.deleteEmail(emailId);
@@ -2273,7 +2267,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'move_email': {
         const { emailId, targetMailboxId } = args as any;
         if (!emailId || !targetMailboxId) {
-          throw new McpError(ErrorCode.InvalidParams, 'emailId and targetMailboxId are required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'emailId and targetMailboxId are required');
         }
         const client = initializeClient();
         await client.moveEmail(emailId, targetMailboxId);
@@ -2290,7 +2284,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'archive_email': {
         const { emailId, targetMailboxId } = (args ?? {}) as any;
         if (!emailId || !targetMailboxId) {
-          throw new McpError(ErrorCode.InvalidParams, 'emailId and targetMailboxId are required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'emailId and targetMailboxId are required');
         }
         const client = initializeClient();
         await client.archiveEmail(emailId, targetMailboxId);
@@ -2307,10 +2301,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'add_labels': {
         const { emailId, mailboxIds } = args as any;
         if (!emailId) {
-          throw new McpError(ErrorCode.InvalidParams, 'emailId is required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'emailId is required');
         }
         if (!mailboxIds || !Array.isArray(mailboxIds) || mailboxIds.length === 0) {
-          throw new McpError(ErrorCode.InvalidParams, 'mailboxIds array is required and must not be empty');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'mailboxIds array is required and must not be empty');
         }
         const client = initializeClient();
         await client.addLabels(emailId, mailboxIds);
@@ -2327,10 +2321,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'remove_labels': {
         const { emailId, mailboxIds } = args as any;
         if (!emailId) {
-          throw new McpError(ErrorCode.InvalidParams, 'emailId is required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'emailId is required');
         }
         if (!mailboxIds || !Array.isArray(mailboxIds) || mailboxIds.length === 0) {
-          throw new McpError(ErrorCode.InvalidParams, 'mailboxIds array is required and must not be empty');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'mailboxIds array is required and must not be empty');
         }
         const client = initializeClient();
         await client.removeLabels(emailId, mailboxIds);
@@ -2347,7 +2341,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'get_email_attachments': {
         const { emailId } = args as any;
         if (!emailId) {
-          throw new McpError(ErrorCode.InvalidParams, 'emailId is required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'emailId is required');
         }
         const client = initializeClient();
         const attachments = await client.getEmailAttachments(emailId);
@@ -2364,7 +2358,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'download_attachment': {
         const { emailId, attachmentId, savePath } = args as any;
         if (!emailId || !attachmentId) {
-          throw new McpError(ErrorCode.InvalidParams, 'emailId and attachmentId are required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'emailId and attachmentId are required');
         }
         if (savePath && savePathExists(savePath)) {
           requireConfirmation((args as any).confirm, 'overwrite an existing local file');
@@ -2397,11 +2391,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           // Redact defensively — the message echoes a caller-influenced path, and a future
           // upstream error merely containing "Save path" would otherwise pass through raw.
           if (error instanceof Error && (error.message.includes('Save path') || error.message.includes('null bytes'))) {
-            throw new McpError(ErrorCode.InvalidParams, redactBearerTokens(error.message));
+            throw new ProtocolError(ProtocolErrorCode.InvalidParams, redactBearerTokens(error.message));
           }
           // Sanitize other errors to avoid leaking attachment metadata
-          throw new McpError(
-            ErrorCode.InternalError,
+          throw new ProtocolError(
+            ProtocolErrorCode.InternalError,
             'Attachment download failed. Verify emailId and attachmentId and try again.'
           );
         }
@@ -2410,10 +2404,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'save_attachment_to_webdav': {
         const { emailId, attachmentId, remotePath, overwrite, createParents } = args as any;
         if (!emailId || !attachmentId) {
-          throw new McpError(ErrorCode.InvalidParams, 'emailId and attachmentId are required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'emailId and attachmentId are required');
         }
         if (!remotePath) {
-          throw new McpError(ErrorCode.InvalidParams, 'remotePath is required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'remotePath is required');
         }
         const overwriteFlag = coerceStrictBool(overwrite, 'overwrite') ?? false;
         if (overwriteFlag) {
@@ -2421,7 +2415,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         }
         const dav = initializeWebDAVClient();
         if (!dav) {
-          throw new McpError(ErrorCode.InvalidRequest, 'WebDAV storage not configured. Set FASTMAIL_WEBDAV_URL, FASTMAIL_WEBDAV_USERNAME, and FASTMAIL_WEBDAV_PASSWORD (for Fastmail Files use https://myfiles.fastmail.com/ with a Files-scoped app password).');
+          throw new ProtocolError(ProtocolErrorCode.InvalidRequest, 'WebDAV storage not configured. Set FASTMAIL_WEBDAV_URL, FASTMAIL_WEBDAV_USERNAME, and FASTMAIL_WEBDAV_PASSWORD (for Fastmail Files use https://myfiles.fastmail.com/ with a Files-scoped app password).');
         }
         const client = initializeClient();
         const { buffer, type, name } = await client.fetchAttachmentBuffer(emailId, attachmentId);
@@ -2493,7 +2487,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'get_thread': {
         const { threadId, includeDrafts } = args as any;
         if (!threadId) {
-          throw new McpError(ErrorCode.InvalidParams, 'threadId is required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'threadId is required');
         }
         const client = initializeClient();
         try {
@@ -2508,14 +2502,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           };
         } catch (error) {
           // Provide helpful error information
-          throw new McpError(ErrorCode.InternalError, `Thread access failed: ${redactBearerTokens(error instanceof Error ? error.message : String(error))}`);
+          throw new ProtocolError(ProtocolErrorCode.InternalError, `Thread access failed: ${redactBearerTokens(error instanceof Error ? error.message : String(error))}`);
         }
       }
 
       case 'get_thread_metadata': {
         const { threadId, includeDrafts } = (args ?? {}) as any;
         if (!threadId) {
-          throw new McpError(ErrorCode.InvalidParams, 'threadId is required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'threadId is required');
         }
         const client = initializeClient();
         try {
@@ -2529,7 +2523,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             ],
           };
         } catch (error) {
-          throw new McpError(ErrorCode.InternalError, `Thread access failed: ${redactBearerTokens(error instanceof Error ? error.message : String(error))}`);
+          throw new ProtocolError(ProtocolErrorCode.InternalError, `Thread access failed: ${redactBearerTokens(error instanceof Error ? error.message : String(error))}`);
         }
       }
 
@@ -2564,7 +2558,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const { emailIds } = args as any;
         const read = coerceStrictBool((args as any).read, 'read') ?? true;
         if (!emailIds || !Array.isArray(emailIds) || emailIds.length === 0) {
-          throw new McpError(ErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
         }
         const client = initializeClient();
         await client.bulkMarkRead(emailIds, read);
@@ -2582,7 +2576,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const { emailIds } = args as any;
         const pinned = coerceStrictBool((args as any).pinned, 'pinned') ?? true;
         if (!emailIds || !Array.isArray(emailIds) || emailIds.length === 0) {
-          throw new McpError(ErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
         }
         const client = initializeClient();
         await client.bulkPinEmails(emailIds, pinned);
@@ -2599,10 +2593,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'bulk_move': {
         const { emailIds, targetMailboxId } = args as any;
         if (!emailIds || !Array.isArray(emailIds) || emailIds.length === 0) {
-          throw new McpError(ErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
         }
         if (!targetMailboxId) {
-          throw new McpError(ErrorCode.InvalidParams, 'targetMailboxId is required');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'targetMailboxId is required');
         }
         const client = initializeClient();
         await client.bulkMove(emailIds, targetMailboxId);
@@ -2620,7 +2614,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const { emailIds } = args as any;
         requireConfirmation((args as any).confirm, 'delete these emails');
         if (!emailIds || !Array.isArray(emailIds) || emailIds.length === 0) {
-          throw new McpError(ErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
         }
         const client = initializeClient();
         await client.bulkDelete(emailIds);
@@ -2637,10 +2631,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'bulk_add_labels': {
         const { emailIds, mailboxIds } = args as any;
         if (!emailIds || !Array.isArray(emailIds) || emailIds.length === 0) {
-          throw new McpError(ErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
         }
         if (!mailboxIds || !Array.isArray(mailboxIds) || mailboxIds.length === 0) {
-          throw new McpError(ErrorCode.InvalidParams, 'mailboxIds array is required and must not be empty');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'mailboxIds array is required and must not be empty');
         }
         const client = initializeClient();
         await client.bulkAddLabels(emailIds, mailboxIds);
@@ -2657,10 +2651,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'bulk_remove_labels': {
         const { emailIds, mailboxIds } = args as any;
         if (!emailIds || !Array.isArray(emailIds) || emailIds.length === 0) {
-          throw new McpError(ErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
         }
         if (!mailboxIds || !Array.isArray(mailboxIds) || mailboxIds.length === 0) {
-          throw new McpError(ErrorCode.InvalidParams, 'mailboxIds array is required and must not be empty');
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'mailboxIds array is required and must not be empty');
         }
         const client = initializeClient();
         await client.bulkRemoveLabels(emailIds, mailboxIds);
@@ -2849,7 +2843,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       default:
-        throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${name}`);
+        throw new ProtocolError(ProtocolErrorCode.MethodNotFound, `Unknown tool: ${name}`);
     }
   } catch (error) {
     if (error instanceof PostSendCleanupError) {
@@ -2860,17 +2854,18 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         isError: true,
       };
     }
-    if (error instanceof McpError) {
-      // Redact defensively even on the McpError path — in-file McpErrors are
-      // static today, but this makes redaction a single choke point so a future
-      // McpError built from dynamic content can't slip a secret through.
+    if (error instanceof ProtocolError) {
+      // Redact defensively even on the ProtocolError path — in-file
+      // ProtocolErrors are static today, but this makes redaction a single
+      // choke point so a future error built from dynamic content can't slip a
+      // secret through.
       const safe = redactBearerTokens(error.message);
       if (safe === error.message) throw error;
-      throw new McpError((error as any).code ?? ErrorCode.InternalError, safe);
+      throw new ProtocolError((error as any).code ?? ProtocolErrorCode.InternalError, safe);
     }
     const raw = error instanceof Error ? error.message : String(error);
-    throw new McpError(
-      ErrorCode.InternalError,
+    throw new ProtocolError(
+      ProtocolErrorCode.InternalError,
       `Tool execution failed: ${redactBearerTokens(raw)}`
     );
   }

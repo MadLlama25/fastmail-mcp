@@ -55,7 +55,7 @@ export interface CalendarEvent {
  */
 /**
  * Resolve the ORGANIZER display name from a raw env value, falling back when
- * it is unset, blank, or an unresolved DXT config placeholder like
+ * it is unset, blank, or an unresolved MCPB config placeholder like
  * "${user_config.fastmail_caldav_display_name}" — a raw process.env read here
  * would otherwise embed the literal placeholder into generated iCal.
  */

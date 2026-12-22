@@ -1,11 +1,11 @@
-# Files excluded from the packaged .dxt extension.
+# Files excluded from the packaged .mcpb extension.
 # The runtime entry point is dist/index.js, so source and tests must NOT ship —
 # this is what prevents a test fixture (or any source-only data) from ever being
 # published inside a release binary.
 #
 # IMPORTANT: directory patterns are ROOT-ANCHORED (leading slash). An unanchored
 # "src/" matches at any depth and once stripped node_modules/debug/src/ — the
-# entry point of a runtime dependency — producing a .dxt that crashed on boot.
+# entry point of a runtime dependency — producing a .mcpb that crashed on boot.
 # Anchor anything that should only match the repository root.
 
 # Source & tests (compiled output lives in dist/)
@@ -23,7 +23,7 @@
 /.github/
 /.githooks/
 /.gitignore
-/.dxtignore
+/.mcpbignore
 /.mcp.json
 /tsconfig.json
 .env

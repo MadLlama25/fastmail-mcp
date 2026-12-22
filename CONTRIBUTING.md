@@ -64,6 +64,6 @@ cp .secret-scan-local.txt.example .secret-scan-local.txt
 
 ### Packaging
 
-The published `.dxt` is built from `dist/` plus runtime dependencies only.
-`.dxtignore` excludes `src/`, all `*.test.*` files, scripts, and CI config, so
+The published `.mcpb` is built from `dist/` plus runtime dependencies only.
+`.mcpbignore` excludes `src/`, all `*.test.*` files, scripts, and CI config, so
 source and test files never ship inside a release binary.
