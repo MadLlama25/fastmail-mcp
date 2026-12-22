@@ -103,5 +103,10 @@
       "required": false
     }
   },
-  "license": "MIT"
+  "license": "MIT",
+  "compatibility": {
+    "runtimes": {
+      "node": ">=22.0.0"
+    }
+  }
 }
