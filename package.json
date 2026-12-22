@@ -17,7 +17,7 @@
     "scan:secrets:history": "node scripts/scan-secrets.mjs --history"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "keywords": [
     "mcp",
@@ -34,7 +34,7 @@
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "^2.6.0",
-    "@types/node": "^20.19.43",
+    "@types/node": "^22.20.8",
     "tsx": "^4.23.16",
     "typescript": "^7.0.2"
   }

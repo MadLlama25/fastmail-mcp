@@ -44,7 +44,7 @@ An **unofficial** Model Context Protocol (MCP) server that provides access to th
 ## Setup
 
 ### Prerequisites
-- Node.js 20+ 
+- Node.js 22 LTS or newer (22, 24, or 26)
 - A Fastmail account with API access
 - Fastmail API token
 
