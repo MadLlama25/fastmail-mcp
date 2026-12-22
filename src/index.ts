@@ -17,7 +17,7 @@ import { buildMailboxPathMap } from './email-format.js';
 import { pathToFileURL } from 'node:url';
 import { lstatSync, realpathSync } from 'node:fs';
 
-export const SERVER_VERSION = '1.17.0';
+export const SERVER_VERSION = '1.17.1';
 
 export const server = new Server(
   {
