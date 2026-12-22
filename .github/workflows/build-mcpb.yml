@@ -1,4 +1,4 @@
-name: Build and Release DXT
+name: Build and Release MCPB
 
 on:
   workflow_dispatch:
@@ -11,11 +11,11 @@ on:
 # Serialize release runs per ref so two pushes carrying the same new version
 # can't race to create the tag. Never cancel a release mid-flight.
 concurrency:
-  group: build-dxt-${{ github.ref }}
+  group: build-mcpb-${{ github.ref }}
   cancel-in-progress: false
 
 # Least privilege: the only elevated need is creating the release tag + the
-# release + uploading the .dxt asset. Everything else runs read-only.
+# release + uploading the .mcpb asset. Everything else runs read-only.
 permissions:
   contents: read
 
@@ -92,7 +92,7 @@ jobs:
       - name: Build
         run: npm run build
 
-      # Gate the release on the SAME checks CI enforces on the branch. build-dxt
+      # Gate the release on the SAME checks CI enforces on the branch. build-mcpb
       # is a separate workflow, so GitHub does not cross-gate it on test.yml /
       # secret-scan.yml passing — without this a version bump could tag and
       # publish a commit whose tests or secret scan are red. Runs before the
@@ -106,8 +106,8 @@ jobs:
       - name: Drop dev dependencies from the archive
         run: npm prune --omit=dev
 
-      - name: Pack DXT
-        run: npx --yes @anthropic-ai/dxt@0.2.6 pack
+      - name: Pack MCPB
+        run: npx --yes @anthropic-ai/mcpb@2.1.2 pack
 
       - name: Compute version and rename artifact
         shell: bash
@@ -115,35 +115,35 @@ jobs:
           set -euo pipefail
           VERSION=$(node -p "require('./package.json').version")
           shopt -s nullglob
-          FILES=(*.dxt)
+          FILES=(*.mcpb)
           if [ "${#FILES[@]}" -ne 1 ]; then
-            echo "expected exactly one .dxt artifact, found ${#FILES[@]}" >&2
+            echo "expected exactly one .mcpb artifact, found ${#FILES[@]}" >&2
             exit 1
           fi
           FILE="${FILES[0]}"
-          mv -- "$FILE" "fastmail-mcp-$VERSION.dxt"
-          echo "DXT_FILE=fastmail-mcp-$VERSION.dxt" >> "$GITHUB_ENV"
+          mv -- "$FILE" "fastmail-mcp-$VERSION.mcpb"
+          echo "MCPB_FILE=fastmail-mcp-$VERSION.mcpb" >> "$GITHUB_ENV"
 
       - name: Boot-smoke the packed artifact
         shell: bash
         # Unpack the exact archive we are about to publish and prove it boots.
-        # A .dxtignore pattern once stripped a runtime dependency's entry point
-        # (node_modules/debug/src) and the .dxt died silently on initialize —
+        # A .mcpbignore pattern once stripped a runtime dependency's entry point
+        # (node_modules/debug/src) and the .mcpb died silently on initialize —
         # this gate makes that class of packaging bug unpublishable.
         run: |
           set -euo pipefail
           TMP=$(mktemp -d)
-          unzip -q "$DXT_FILE" -d "$TMP"
-          REQ='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"dxt-boot-smoke","version":"0.0.0"}}}'
+          unzip -q "$MCPB_FILE" -d "$TMP"
+          REQ='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"mcpb-boot-smoke","version":"0.0.0"}}}'
           OUT=$(printf '%s\n' "$REQ" | FASTMAIL_API_TOKEN=dummy-boot-smoke timeout 30s node "$TMP/dist/index.js")
-          grep -q '"serverInfo"' <<< "$OUT" || { echo "packed .dxt failed to answer initialize" >&2; exit 1; }
+          grep -q '"serverInfo"' <<< "$OUT" || { echo "packed .mcpb failed to answer initialize" >&2; exit 1; }
           echo "packed artifact boots and answers initialize"
 
       - name: Upload artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: fastmail-mcp-dxt
-          path: ${{ env.DXT_FILE }}
+          name: fastmail-mcp-mcpb
+          path: ${{ env.MCPB_FILE }}
 
       # The tag is created only after tests, secret scan, and boot-smoke have all
       # passed, so a broken or red build can never leave a published tag behind.
@@ -162,7 +162,7 @@ jobs:
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
           tag_name: ${{ env.TAG }}
-          files: ${{ env.DXT_FILE }}
+          files: ${{ env.MCPB_FILE }}
           # Seed the release body with the auto-generated PR list so new
           # releases never publish empty; hand-written notes can replace it.
           generate_release_notes: true

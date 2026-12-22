@@ -1,4 +1,4 @@
-import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
+import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import { coerceStrictBool } from './coerce.js';
 
 /**
@@ -19,7 +19,7 @@ export function confirmationRequired(env: NodeJS.ProcessEnv = process.env): bool
     const raw = env[key];
     if (typeof raw !== 'string') continue;
     const trimmed = raw.trim();
-    // Skip unset/blank values and unresolved DXT config placeholders like
+    // Skip unset/blank values and unresolved MCPB config placeholders like
     // "${user_config...}" so a later fallback key can still take effect.
     if (!trimmed || /\$\{[^}]+\}/.test(trimmed)) continue;
     const normalized = trimmed.toLowerCase();
@@ -45,8 +45,8 @@ export function requireConfirmation(
 ): boolean | undefined {
   const value = coerceStrictBool(confirm, 'confirm');
   if (confirmationRequired(env) && value !== true) {
-    throw new McpError(
-      ErrorCode.InvalidParams,
+    throw new ProtocolError(
+      ProtocolErrorCode.InvalidParams,
       `Confirmation required to ${action}. Re-run with confirm: true after verifying the target.`,
     );
   }

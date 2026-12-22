@@ -1840,7 +1840,7 @@ describe('version sync', () => {
     assert.equal(pkg.version, manifest.version, 'package.json and manifest.json versions must match');
     assert.equal(pkg.version, indexMatch[1], 'package.json and index.ts versions must match');
     // The lockfile carries the version in two places (root and the "" package
-    // entry); a bump that misses either would ship a mismatched .dxt.
+    // entry); a bump that misses either would ship a mismatched .mcpb.
     assert.equal(pkg.version, lock.version, 'package.json and package-lock.json versions must match');
     assert.equal(pkg.version, lock.packages['']?.version, 'package.json and package-lock.json root package versions must match');
   });

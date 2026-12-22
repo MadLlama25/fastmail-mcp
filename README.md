@@ -86,7 +86,7 @@ An **unofficial** Model Context Protocol (MCP) server that provides access to th
    export FASTMAIL_DOWNLOAD_DIR="/path/to/your/downloads"
    # Optional: require confirm: true on high-impact tools (sending, deleting, and
    # overwrites). Off by default; strongly recommended when the assistant reads
-   # untrusted email. DXT users can toggle "Require Confirmation" in settings.
+   # untrusted email. MCPB users can toggle "Require Confirmation" in settings.
    export FASTMAIL_REQUIRE_CONFIRM="true"
    ```
 
@@ -112,21 +112,21 @@ FASTMAIL_API_TOKEN="your_token" node dist/index.js
 
 > Note: `npx github:MadLlama25/fastmail-mcp` does **not** work on npm 10 (a known npm
 > `GitFetcher` bug). Use the clone above, or install the packaged
-> [Desktop Extension](#install-as-a-claude-desktop-extension-dxt).
+> [MCP Bundle](#install-as-a-claude-desktop-extension-mcpb).
 
-## Install as a Claude Desktop Extension (DXT)
+## Install as a Claude Desktop Extension (MCPB)
 
-You can install this server as a Desktop Extension for Claude Desktop using the packaged `.dxt` file.
+You can install this server as an MCP Bundle (MCPB) for Claude Desktop using the packaged `.mcpb` file.
 
 1. Build and pack:
    ```bash
    npm run build
-   npx @anthropic-ai/dxt pack
+   npx @anthropic-ai/mcpb pack
    ```
-   This produces `fastmail-mcp.dxt` in the project root.
+   This produces `fastmail-mcp.mcpb` in the project root.
 
 2. Install into Claude Desktop:
-   - Open the `.dxt` file, or drag it into Claude Desktop
+   - Open the `.mcpb` file, or drag it into Claude Desktop
    - When prompted:
      - Fastmail API Token: paste your token (stored encrypted by Claude) — required
      - Fastmail Base URL: leave blank to use `https://api.fastmail.com` (default)
@@ -487,7 +487,7 @@ For more detailed error information, check the console output when running the s
 
 ## Privacy & Security
 
-- API tokens are stored encrypted by Claude Desktop when installed via the DXT and are never logged by this server.
+- API tokens are stored encrypted by Claude Desktop when installed via the MCPB and are never logged by this server.
 - Error messages are scrubbed of credentials before they reach the MCP client: `Bearer`/`Basic` auth headers, Fastmail `fmu…` token shapes, and the exact configured secrets (API token, CalDAV/WebDAV passwords and usernames) are replaced with `[REDACTED]`. Server-provided error descriptions are passed through so failures stay diagnosable and may echo values from the request or response.
 - Tool responses may include your email metadata/content by design (e.g., listing emails) but internal identifiers and credentials are not disclosed beyond what Fastmail returns for the requested data.
 - The server's own log output is limited to static startup messages.
@@ -502,7 +502,7 @@ delete data, or overwrite files. Defenses in this server:
   `destructiveHint`, `idempotentHint`, `openWorldHint`) so clients that honor them can
   gate or confirm risky calls.
 - **Opt-in confirmation gate**: set `FASTMAIL_REQUIRE_CONFIRM` to `1`, `true`, `yes`, or
-  `on` (DXT users: toggle **Require Confirmation**). When enabled, the following tools
+  `on` (MCPB users: toggle **Require Confirmation**). When enabled, the following tools
   require `confirm: true`; missing, false, or ambiguous values are rejected with
   `InvalidParams` before any network call:
   - `send_email`, `send_draft`, and `reply_email` when it sends (`send: false` draft

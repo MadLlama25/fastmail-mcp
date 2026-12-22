@@ -29,7 +29,7 @@ const IGNORE = [
   /^node_modules\//,
   /^dist\//,
   /(^|\/)package-lock\.json$/,
-  /\.dxt$/,
+  /\.(dxt|mcpb)$/,
   /(^|\/)scan-secrets\.mjs$/,
   /\.(png|jpg|jpeg|gif|ico|pdf|zip|gz|lock)$/i,
 ];

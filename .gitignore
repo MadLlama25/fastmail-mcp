@@ -8,6 +8,7 @@ bun.lock
 .DS_Store
 *.tsbuildinfo
 CLAUDE.md
+*.mcpb
 *.dxt
 test-live*.sh
 test-live*.mjs

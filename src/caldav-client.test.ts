@@ -2933,7 +2933,7 @@ describe('resolveDisplayName', () => {
     assert.equal(resolveDisplayName(undefined, 'fb'), 'fb');
     assert.equal(resolveDisplayName('   ', 'fb'), 'fb');
   });
-  it('falls back on an unresolved DXT config placeholder', () => {
+  it('falls back on an unresolved bundle config placeholder', () => {
     assert.equal(resolveDisplayName('${user_config.fastmail_caldav_display_name}', 'fb'), 'fb');
   });
 });

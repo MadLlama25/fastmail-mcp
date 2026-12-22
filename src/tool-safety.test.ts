@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import { confirmationRequired, requireConfirmation } from './confirm.js';
 import { TOOL_ANNOTATIONS, CONFIRM_GATED_TOOLS, applyToolPolicy, annotationsFor } from './tool-policy.js';
 import { server } from './index.js';
+import { ProtocolErrorCode } from '@modelcontextprotocol/server';
 
 describe('confirmationRequired', () => {
   it('accepts truthy spellings and explicit false-looking spellings with case/whitespace handling', () => {
@@ -37,7 +37,7 @@ describe('confirmationRequired', () => {
     }
   });
 
-  it('honors DXT user-config fallback keys', () => {
+  it('honors MCPB user-config fallback keys', () => {
     assert.equal(confirmationRequired({ USER_CONFIG_FASTMAIL_REQUIRE_CONFIRM: 'true' } as any), true);
     assert.equal(confirmationRequired({ USER_CONFIG_fastmail_require_confirm: 'yes' } as any), true);
   });
@@ -57,7 +57,7 @@ describe('requireConfirmation', () => {
     for (const bad of [undefined, null, false, 'false']) {
       assert.throws(
         () => requireConfirmation(bad, 'delete this email', env),
-        (e: any) => e.code === ErrorCode.InvalidParams && /Confirmation required to delete this email/.test(e.message),
+        (e: any) => e.code === ProtocolErrorCode.InvalidParams && /Confirmation required to delete this email/.test(e.message),
         String(bad),
       );
     }
@@ -65,7 +65,7 @@ describe('requireConfirmation', () => {
     for (const bad of ['0', '', 'maybe']) {
       assert.throws(
         () => requireConfirmation(bad, 'delete this email', env),
-        (e: any) => e.code === ErrorCode.InvalidParams && /expected true or false/.test(e.message),
+        (e: any) => e.code === ProtocolErrorCode.InvalidParams && /expected true or false/.test(e.message),
         String(bad),
       );
     }
@@ -74,7 +74,7 @@ describe('requireConfirmation', () => {
   it('fails closed on ambiguous values even when the gate is disabled', () => {
     assert.throws(
       () => requireConfirmation('maybe', 'delete this email', {}),
-      (e: any) => e.code === ErrorCode.InvalidParams && /expected true or false/.test(e.message),
+      (e: any) => e.code === ProtocolErrorCode.InvalidParams && /expected true or false/.test(e.message),
     );
   });
 });
@@ -157,9 +157,12 @@ describe('tools/call confirmation gate', () => {
   const originalConfirm = process.env.FASTMAIL_REQUIRE_CONFIRM;
   const originalDownloadDir = process.env.FASTMAIL_DOWNLOAD_DIR;
 
+  // v2's low-level tools/call wrapper expects a request context with mcpReq.
+  const handlerContext = { mcpReq: { requestState: () => undefined } } as any;
+
   async function call(name: string, args: Record<string, unknown>) {
     const handler = (server as any)._requestHandlers.get('tools/call');
-    return handler({ method: 'tools/call', params: { name, arguments: args } }, {});
+    return handler({ method: 'tools/call', params: { name, arguments: args } }, handlerContext);
   }
 
   const setEnv = (confirm: string | undefined, downloadDir?: string) => {
@@ -195,7 +198,7 @@ describe('tools/call confirmation gate', () => {
       for (const [name, args, pattern] of cases) {
         await assert.rejects(
           () => call(name, args),
-          (e: any) => e.code === ErrorCode.InvalidParams && pattern.test(e.message),
+          (e: any) => e.code === ProtocolErrorCode.InvalidParams && pattern.test(e.message),
           name,
         );
       }
@@ -211,7 +214,7 @@ describe('tools/call confirmation gate', () => {
     try {
       await assert.rejects(
         () => call('download_attachment', { emailId: 'e1', attachmentId: 'a1', savePath: 'exists.txt' }),
-        (e: any) => e.code === ErrorCode.InvalidParams && /Confirmation required to overwrite an existing local file/.test(e.message),
+        (e: any) => e.code === ProtocolErrorCode.InvalidParams && /Confirmation required to overwrite an existing local file/.test(e.message),
       );
     } finally {
       restore();
@@ -223,7 +226,7 @@ describe('tools/call confirmation gate', () => {
     try {
       await assert.rejects(
         () => call('reply_email', { send: false }),
-        (e: any) => e.code === ErrorCode.InvalidParams && /originalEmailId is required/.test(e.message),
+        (e: any) => e.code === ProtocolErrorCode.InvalidParams && /originalEmailId is required/.test(e.message),
       );
     } finally {
       restore();
@@ -232,7 +235,7 @@ describe('tools/call confirmation gate', () => {
     try {
       await assert.rejects(
         () => call('delete_email', {}),
-        (e: any) => e.code === ErrorCode.InvalidParams && /emailId is required/.test(e.message),
+        (e: any) => e.code === ProtocolErrorCode.InvalidParams && /emailId is required/.test(e.message),
       );
     } finally {
       restore();
@@ -246,11 +249,11 @@ describe('tools/call confirmation gate', () => {
       // ordinary parameter error (no network call is attempted).
       await assert.rejects(
         () => call('delete_email', { confirm: true }),
-        (e: any) => e.code === ErrorCode.InvalidParams && /emailId is required/.test(e.message),
+        (e: any) => e.code === ProtocolErrorCode.InvalidParams && /emailId is required/.test(e.message),
       );
       await assert.rejects(
         () => call('delete_email', { confirm: 'true' }),
-        (e: any) => e.code === ErrorCode.InvalidParams && /emailId is required/.test(e.message),
+        (e: any) => e.code === ProtocolErrorCode.InvalidParams && /emailId is required/.test(e.message),
       );
     } finally {
       restore();
@@ -275,7 +278,10 @@ describe('check_function_availability', () => {
 
   async function callAvailability() {
     const handler = (server as any)._requestHandlers.get('tools/call');
-    const result = await handler({ method: 'tools/call', params: { name: 'check_function_availability', arguments: {} } }, {});
+    const result = await handler(
+      { method: 'tools/call', params: { name: 'check_function_availability', arguments: {} } },
+      { mcpReq: { requestState: () => undefined } },
+    );
     return JSON.parse(result.content[0].text);
   }
 
