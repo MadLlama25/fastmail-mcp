@@ -179,6 +179,7 @@ describe('getEmails', () => {
 
   beforeEach(() => {
     client = makeClient();
+    stubMailboxes(client);
   });
 
   it('returns emails with mailboxId filter', async () => {
@@ -196,7 +197,7 @@ describe('getEmails', () => {
     assert.equal(filter.inMailbox, 'mb-inbox');
   });
 
-  it('returns emails without mailboxId filter', async () => {
+  it('returns emails without mailboxId, excluding Trash and Spam by default', async () => {
     const makeReq = mock.method(client, 'makeRequest', async () => ({
       methodResponses: [
         ['Email/query', { ids: ['e1'] }, 'query'],
@@ -207,6 +208,22 @@ describe('getEmails', () => {
     const result = await client.getEmails(undefined, 10);
     assert.equal(result.items.length, 1);
 
+    const filter = makeReq.mock.calls[0].arguments[0].methodCalls[0][1].filter;
+    assert.deepEqual(filter, {
+      operator: 'NOT',
+      conditions: [{ inMailbox: 'mb-trash' }],
+    });
+  });
+
+  it('includes Trash and Spam when includeTrashSpam is true', async () => {
+    const makeReq = mock.method(client, 'makeRequest', async () => ({
+      methodResponses: [
+        ['Email/query', { ids: [] }, 'query'],
+        ['Email/get', { list: [] }, 'emails'],
+      ],
+    }));
+
+    await client.getEmails(undefined, 10, false, true);
     const filter = makeReq.mock.calls[0].arguments[0].methodCalls[0][1].filter;
     assert.deepEqual(filter, {});
   });
@@ -599,6 +616,8 @@ describe('ascending sort parameter', () => {
   };
 
   describe('getEmails', () => {
+    beforeEach(() => stubMailboxes(client));
+
     it('defaults to isAscending: false', async () => {
       const makeReq = mock.method(client, 'makeRequest', async () => QUERY_GET_RESPONSE);
 
@@ -619,6 +638,8 @@ describe('ascending sort parameter', () => {
   });
 
   describe('searchEmails', () => {
+    beforeEach(() => stubMailboxes(client));
+
     it('defaults to isAscending: false', async () => {
       const makeReq = mock.method(client, 'makeRequest', async () => QUERY_GET_RESPONSE);
 
@@ -661,6 +682,8 @@ describe('ascending sort parameter', () => {
   });
 
   describe('advancedSearch', () => {
+    beforeEach(() => stubMailboxes(client));
+
     it('defaults to isAscending: false when ascending not specified', async () => {
       const makeReq = mock.method(client, 'makeRequest', async () => QUERY_GET_RESPONSE);
 
@@ -694,6 +717,7 @@ describe('metadata variants — JMAP properties allowlist', () => {
 
   beforeEach(() => {
     client = makeClient();
+    stubMailboxes(client);
   });
 
   const QUERY_GET_RESPONSE = {
@@ -961,6 +985,7 @@ describe('advancedSearch and advancedSearchMetadata wire requiredMailboxIds corr
 
   beforeEach(() => {
     client = makeClient();
+    stubMailboxes(client);
   });
 
   it('advancedSearch sends a FilterOperator AND when requiredMailboxIds has 2 entries', async () => {
@@ -1062,6 +1087,7 @@ describe('query total result count', () => {
 
   beforeEach(() => {
     client = makeClient();
+    stubMailboxes(client);
   });
 
   it('getEmails requests calculateTotal on Email/query', async () => {
@@ -1703,5 +1729,214 @@ describe('getThreadMetadata draft handling', () => {
     stubMetadataThreadWithDraft();
     const thread = await client.getThreadMetadata('e1', true);
     assert.deepEqual(thread.map((e: any) => e.id), ['e1', 'e2']);
+  });
+});
+
+// ---------- context-friendly results ----------
+
+describe('getEmailById text-first behavior', () => {
+  let client: JmapClient;
+
+  const MAILBOXES = [
+    { id: 'mb-inbox', name: 'Inbox', parentId: null, role: 'inbox' },
+    { id: 'mb-home', name: 'Gillhome.org', parentId: null },
+    { id: 'mb-catch', name: 'Catch-All', parentId: 'mb-home' },
+  ];
+
+  beforeEach(() => {
+    client = makeClient();
+    stubMailboxes(client, MAILBOXES);
+  });
+
+  function emailWithBodies(overrides: Record<string, any> = {}) {
+    return {
+      id: 'e1',
+      mailboxIds: { 'mb-catch': true },
+      textBody: [{ partId: 't1', type: 'text/plain' }],
+      htmlBody: [{ partId: 'h1', type: 'text/html' }],
+      bodyValues: { t1: { value: 'Hello text' }, h1: { value: '<p>Hello HTML</p>' } },
+      replyTo: null,
+      keywords: { '$seen': true, '$x-me-annot-2': true },
+      ...overrides,
+    };
+  }
+
+  it('defaults to text only and does not fetch HTML body values', async () => {
+    const requests: any[] = [];
+    mock.method(client, 'makeRequest', async (req: any) => {
+      requests.push(req);
+      return { methodResponses: [['Email/get', { list: [emailWithBodies()] }, 'email']] };
+    });
+
+    const email = await client.getEmailById('e1');
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].methodCalls[0][1].fetchHTMLBodyValues, false);
+    assert.equal(email.bodyValues.t1.value, 'Hello text');
+    assert.equal(email.htmlBody, undefined);
+    assert.equal(email.bodyValues.h1, undefined);
+    assert.deepEqual(email.mailboxPaths, ['Gillhome.org/Catch-All']);
+    assert.deepEqual(email.keywords, { '$seen': true });
+    assert.equal('replyTo' in email, false);
+  });
+
+  it('returns HTML when includeHtml is true', async () => {
+    const requests: any[] = [];
+    mock.method(client, 'makeRequest', async (req: any) => {
+      requests.push(req);
+      return { methodResponses: [['Email/get', { list: [emailWithBodies()] }, 'email']] };
+    });
+
+    const email = await client.getEmailById('e1', { includeHtml: true });
+    assert.equal(requests[0].methodCalls[0][1].fetchHTMLBodyValues, true);
+    assert.equal(email.htmlBody[0].partId, 'h1');
+    assert.equal(email.bodyValues.h1.value, '<p>Hello HTML</p>');
+  });
+
+  it('falls back to HTML when there is no usable text body', async () => {
+    let calls = 0;
+    mock.method(client, 'makeRequest', async (req: any) => {
+      calls++;
+      const fetchHtml = req.methodCalls[0][1].fetchHTMLBodyValues;
+      if (!fetchHtml) {
+        return { methodResponses: [['Email/get', { list: [emailWithBodies({
+          textBody: [{ partId: 't1', type: 'text/plain' }],
+          bodyValues: { t1: { value: '   ' } },
+        })] }, 'email']] };
+      }
+      return { methodResponses: [['Email/get', { list: [emailWithBodies()] }, 'email']] };
+    });
+
+    const email = await client.getEmailById('e1');
+    assert.equal(calls, 2);
+    assert.equal(email.bodyValues.h1.value, '<p>Hello HTML</p>');
+  });
+
+  it('falls back to HTML when Fastmail exposes an HTML-only part through textBody', async () => {
+    let calls = 0;
+    mock.method(client, 'makeRequest', async (req: any) => {
+      calls++;
+      const fetchHtml = req.methodCalls[0][1].fetchHTMLBodyValues;
+      if (!fetchHtml) {
+        return { methodResponses: [['Email/get', { list: [{
+          id: 'e1', mailboxIds: { 'mb-inbox': true },
+          textBody: [{ partId: '1', type: 'text/html', blobId: 'B1', size: 40 }],
+          htmlBody: null,
+          bodyValues: {},
+        }] }, 'email']] };
+      }
+      return { methodResponses: [['Email/get', { list: [{
+        id: 'e1', mailboxIds: { 'mb-inbox': true },
+        textBody: [{ partId: '1', type: 'text/html', blobId: 'B1', size: 40 }],
+        htmlBody: [{ partId: '1', type: 'text/html', blobId: 'B1', size: 40 }],
+        bodyValues: { 1: { value: '<p>Only HTML</p>' } },
+      }] }, 'email']] };
+    });
+
+    const email = await client.getEmailById('e1');
+    assert.equal(calls, 2);
+    assert.equal(email.htmlBody[0].type, 'text/html');
+    assert.equal(email.bodyValues['1'].value, '<p>Only HTML</p>');
+  });
+});
+
+describe('Trash/Spam exclusion defaults and result sanitization', () => {
+  let client: JmapClient;
+  const MAILBOXES = [
+    { id: 'mb-inbox', name: 'Inbox', role: 'inbox', parentId: null },
+    { id: 'mb-trash', name: 'Trash', role: 'trash', parentId: null },
+    { id: 'mb-junk', name: 'Spam', role: 'junk', parentId: null },
+    { id: 'mb-home', name: 'Gillhome.org', parentId: null },
+    { id: 'mb-catch', name: 'Catch-All', parentId: 'mb-home' },
+  ];
+
+  function queryResponse(items: any[] = []) {
+    return {
+      methodResponses: [
+        ['Email/query', { ids: items.map(i => i.id) }, 'query'],
+        ['Email/get', { list: items }, 'emails'],
+      ],
+    };
+  }
+
+  beforeEach(() => {
+    client = makeClient();
+    stubMailboxes(client, MAILBOXES);
+  });
+
+  it('searchEmails excludes Trash and Spam by default', async () => {
+    const makeReq = mock.method(client, 'makeRequest', async () => queryResponse());
+    await client.searchEmails('hello', 10);
+    const filter = makeReq.mock.calls[0].arguments[0].methodCalls[0][1].filter;
+    assert.equal(filter.operator, 'AND');
+    assert.deepEqual(filter.conditions[0], { text: 'hello' });
+    assert.equal(filter.conditions[1].operator, 'NOT');
+  });
+
+  it('searchEmails includeTrashSpam=true uses the plain text filter', async () => {
+    const makeReq = mock.method(client, 'makeRequest', async () => queryResponse());
+    await client.searchEmails('hello', 10, false, false, true);
+    const filter = makeReq.mock.calls[0].arguments[0].methodCalls[0][1].filter;
+    assert.deepEqual(filter, { text: 'hello' });
+  });
+
+  it('searchEmailsMetadata excludes Trash and Spam by default and honors includeTrashSpam', async () => {
+    const makeReq = mock.method(client, 'makeRequest', async () => queryResponse());
+    await client.searchEmailsMetadata('hello', 10);
+    assert.equal(makeReq.mock.calls[0].arguments[0].methodCalls[0][1].filter.operator, 'AND');
+
+    makeReq.mock.resetCalls();
+    await client.searchEmailsMetadata('hello', 10, false, true);
+    assert.deepEqual(makeReq.mock.calls[0].arguments[0].methodCalls[0][1].filter, { text: 'hello' });
+  });
+
+  it('advancedSearch excludes Trash and Spam for unscoped searches but not scoped searches', async () => {
+    const makeReq = mock.method(client, 'makeRequest', async () => queryResponse());
+    await client.advancedSearch({ query: 'hello' });
+    let filter = makeReq.mock.calls[0].arguments[0].methodCalls[0][1].filter;
+    assert.equal(filter.operator, 'AND');
+    assert.ok(filter.conditions.some((c: any) => c.operator === 'NOT'));
+
+    makeReq.mock.resetCalls();
+    await client.advancedSearch({ query: 'hello', mailboxId: 'mb-trash' });
+    filter = makeReq.mock.calls[0].arguments[0].methodCalls[0][1].filter;
+    assert.deepEqual(filter, { text: 'hello', inMailbox: 'mb-trash' });
+
+    makeReq.mock.resetCalls();
+    await client.advancedSearch({ query: 'hello', includeTrashSpam: true });
+    filter = makeReq.mock.calls[0].arguments[0].methodCalls[0][1].filter;
+    assert.deepEqual(filter, { text: 'hello' });
+  });
+
+  it('search results include mailboxPaths, stripped preview padding, meaningful keywords, and no null fields', async () => {
+    mock.method(client, 'makeRequest', async () => queryResponse([{
+      id: 'e1',
+      mailboxIds: { 'mb-catch': true, 'mb-inbox': true },
+      subject: 'Hello',
+      preview: 'Hi\u034F\u200C there\uFEFF',
+      replyTo: null,
+      keywords: { '$seen': true, '$draft': true, '$x-me-annot-2': true },
+    }]));
+    const result = await client.searchEmails('hello', 10, false, false, true);
+    assert.deepEqual(result.items[0], {
+      id: 'e1',
+      mailboxIds: { 'mb-catch': true, 'mb-inbox': true },
+      subject: 'Hello',
+      preview: 'Hi there',
+      keywords: { '$seen': true, '$draft': true },
+      mailboxPaths: ['Gillhome.org/Catch-All', 'Inbox'],
+    });
+  });
+
+  it('getEmailMetadata adds mailboxPaths and removes internal keywords/nulls', async () => {
+    mock.method(client, 'makeRequest', async () => ({
+      methodResponses: [['Email/get', { list: [{
+        id: 'e1', mailboxIds: { 'mb-catch': true }, keywords: { '$seen': true, '$x-internal': true }, replyTo: null, subject: 'Hi',
+      }] }, 'emailMetadata']],
+    }));
+    const meta = await client.getEmailMetadata('e1');
+    assert.deepEqual(meta, {
+      id: 'e1', mailboxIds: { 'mb-catch': true }, keywords: { '$seen': true }, subject: 'Hi',
+      mailboxPaths: ['Gillhome.org/Catch-All'],
+    });
   });
 });

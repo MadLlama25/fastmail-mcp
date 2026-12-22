@@ -143,6 +143,33 @@ describe('tool annotations', () => {
     assert.equal(tool.inputSchema.properties.includeDrafts.type, 'boolean');
   });
 
+  it('hides test_bulk_operations unless FASTMAIL_ENABLE_TEST_TOOLS is enabled', async () => {
+    const handler = (server as any)._requestHandlers.get('tools/list');
+    const saved = process.env.FASTMAIL_ENABLE_TEST_TOOLS;
+    try {
+      delete process.env.FASTMAIL_ENABLE_TEST_TOOLS;
+      const disabled = (await handler({ method: 'tools/list' }, {})).tools as any[];
+      assert.equal(disabled.some(t => t.name === 'test_bulk_operations'), false);
+      process.env.FASTMAIL_ENABLE_TEST_TOOLS = 'true';
+      const enabled = (await handler({ method: 'tools/list' }, {})).tools as any[];
+      assert.equal(enabled.some(t => t.name === 'test_bulk_operations'), true);
+    } finally {
+      if (saved === undefined) delete process.env.FASTMAIL_ENABLE_TEST_TOOLS;
+      else process.env.FASTMAIL_ENABLE_TEST_TOOLS = saved;
+    }
+  });
+
+  it('advertises text-first get_email and includeTrashSpam options', async () => {
+    const handler = (server as any)._requestHandlers.get('tools/list');
+    const tools = (await handler({ method: 'tools/list' }, {})).tools as any[];
+    const getEmail = tools.find(t => t.name === 'get_email');
+    assert.equal(getEmail.inputSchema.properties.includeHtml.type, 'boolean');
+    for (const name of ['list_emails', 'list_emails_metadata', 'search_emails', 'search_emails_metadata', 'get_recent_emails', 'advanced_search', 'advanced_search_metadata']) {
+      const tool = tools.find(t => t.name === name);
+      assert.equal(tool.inputSchema.properties.includeTrashSpam.type, 'boolean', `${name} includeTrashSpam`);
+    }
+  });
+
   it('applyToolPolicy leaves non-gated tools untouched apart from annotations', () => {
     const tool = { name: 'list_emails', description: 'List emails', inputSchema: { type: 'object', properties: { limit: { type: 'number' } } } };
     const out = applyToolPolicy(tool, true);
@@ -165,8 +192,10 @@ describe('tools/call confirmation gate', () => {
     return handler({ method: 'tools/call', params: { name, arguments: args } }, handlerContext);
   }
 
+  const originalTestTools = process.env.FASTMAIL_ENABLE_TEST_TOOLS;
   const setEnv = (confirm: string | undefined, downloadDir?: string) => {
     process.env.FASTMAIL_API_TOKEN = 'dummy';
+    process.env.FASTMAIL_ENABLE_TEST_TOOLS = 'true';
     if (confirm === undefined) delete process.env.FASTMAIL_REQUIRE_CONFIRM;
     else process.env.FASTMAIL_REQUIRE_CONFIRM = confirm;
     if (downloadDir) process.env.FASTMAIL_DOWNLOAD_DIR = downloadDir;
@@ -179,6 +208,8 @@ describe('tools/call confirmation gate', () => {
     else process.env.FASTMAIL_REQUIRE_CONFIRM = originalConfirm;
     if (originalDownloadDir === undefined) delete process.env.FASTMAIL_DOWNLOAD_DIR;
     else process.env.FASTMAIL_DOWNLOAD_DIR = originalDownloadDir;
+    if (originalTestTools === undefined) delete process.env.FASTMAIL_ENABLE_TEST_TOOLS;
+    else process.env.FASTMAIL_ENABLE_TEST_TOOLS = originalTestTools;
   };
 
   it('rejects gated tools without confirm when enabled, before any action', async () => {
@@ -299,7 +330,7 @@ describe('check_function_availability', () => {
       assert.equal(availability.calendar.available, false);
       assert.doesNotMatch(availability.calendar.note, /JMAP/i);
       assert.ok(availability.email.functions.includes('reply_email'));
-      assert.ok(availability.email.functions.includes('test_bulk_operations'));
+      assert.ok(!availability.email.functions.includes('test_bulk_operations'), 'test tool hidden by default');
     } finally {
       fetchMock.mock.restore();
       for (const [key, value] of saved) {

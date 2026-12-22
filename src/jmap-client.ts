@@ -2,6 +2,7 @@ import { FastmailAuth } from './auth.js';
 import { validateFastmailUrl } from './url-validation.js';
 import { noRedirectFetch } from './safe-fetch.js';
 import { applyIdentitySignature, autoSignatureEnabled, type IdentitySignature } from './signature.js';
+import { buildMailboxPathMap, sanitizeEmailOutput } from './email-format.js';
 import { mkdir, realpath, stat, lstat, unlink, open, readlink } from 'fs/promises';
 import { constants } from 'fs';
 import { dirname, resolve, normalize, sep, basename, join } from 'path';
@@ -140,6 +141,8 @@ export interface EmailQueryFilters {
   before?: string;
   limit?: number;
   ascending?: boolean;
+  /** Include Trash/Spam in unscoped searches (default: false). */
+  includeTrashSpam?: boolean;
 }
 
 /**
@@ -310,6 +313,44 @@ export class JmapClient {
     return total != null ? { items, total } : { items };
   }
 
+  /** Mailbox list + id->path index + Trash/Spam IDs for scoping and output enrichment. */
+  private async getMailboxLayout(): Promise<{ mailboxes: any[]; pathById: Map<string, string>; trashSpamIds: string[] }> {
+    const mailboxes = await this.getMailboxes({ properties: ['id', 'name', 'parentId', 'role'] });
+    return {
+      mailboxes,
+      pathById: buildMailboxPathMap(mailboxes),
+      trashSpamIds: this.getTrashSpamIds(mailboxes),
+    };
+  }
+
+  private getTrashSpamIds(mailboxes: any[]): string[] {
+    return (mailboxes || [])
+      .filter(mb => mb && ['trash', 'junk', 'spam'].includes(String(mb.role || '').toLowerCase()))
+      .map(mb => mb.id)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0);
+  }
+
+  /** Attach mailboxPaths, strip internal keywords/nulls/preview padding. */
+  private async sanitizeEmails(
+    items: any[],
+    layout?: { mailboxes?: any[]; pathById?: Map<string, string> },
+  ): Promise<any[]> {
+    if (!Array.isArray(items) || items.length === 0) return [];
+    let pathById = layout?.pathById;
+    if (!pathById) {
+      const hasMailboxIds = items.some(item => item?.mailboxIds && typeof item.mailboxIds === 'object' && Object.keys(item.mailboxIds).length > 0);
+      if (hasMailboxIds) {
+        try {
+          const mailboxes = layout?.mailboxes ?? await this.getMailboxes({ properties: ['id', 'name', 'parentId', 'role'] });
+          pathById = buildMailboxPathMap(mailboxes);
+        } catch {
+          pathById = undefined;
+        }
+      }
+    }
+    return items.map(item => sanitizeEmailOutput(item, pathById));
+  }
+
   async getSession(): Promise<JmapSession> {
     if (this.session) {
       return this.session;
@@ -420,23 +461,10 @@ export class JmapClient {
       throw new Error('path is required and must be a non-empty string');
     }
     const mailboxes = await this.getMailboxes({ properties: ['id', 'name', 'parentId'] });
-    const byId = new Map<string, any>();
-    for (const mb of mailboxes) byId.set(mb.id, mb);
-
-    const buildPath = (mb: any): string => {
-      const segments: string[] = [];
-      let cursor: any = mb;
-      let depth = 0;
-      while (cursor && depth < 100) {
-        segments.unshift(cursor.name);
-        cursor = cursor.parentId ? byId.get(cursor.parentId) : null;
-        depth++;
-      }
-      return segments.join('/');
-    };
+    const pathById = buildMailboxPathMap(mailboxes);
 
     for (const mb of mailboxes) {
-      if (buildPath(mb) === path) {
+      if (pathById.get(mb.id) === path) {
         return { id: mb.id, name: mb.name, parentId: mb.parentId ?? null, path };
       }
     }
@@ -481,10 +509,14 @@ export class JmapClient {
     return created.id;
   }
 
-  async getEmails(mailboxId?: string, limit: number = 20, ascending: boolean = false): Promise<QueryResult> {
+  async getEmails(mailboxId?: string, limit: number = 20, ascending: boolean = false, includeTrashSpam: boolean = false): Promise<QueryResult> {
     const session = await this.getSession();
+    const layout = await this.getMailboxLayout();
 
-    const filter = mailboxId ? { inMailbox: mailboxId } : {};
+    let filter: any = mailboxId ? { inMailbox: mailboxId } : {};
+    if (!mailboxId && !includeTrashSpam && layout.trashSpamIds.length > 0) {
+      filter = notInAnyMailbox(layout.trashSpamIds);
+    }
 
     const request: JmapRequest = {
       using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail'],
@@ -499,19 +531,24 @@ export class JmapClient {
         ['Email/get', {
           accountId: session.accountId,
           '#ids': { resultOf: 'query', name: 'Email/query', path: '/ids' },
-          properties: ['id', 'subject', 'from', 'to', 'replyTo', 'receivedAt', 'preview', 'hasAttachment']
+          properties: ['id', 'mailboxIds', 'subject', 'from', 'to', 'replyTo', 'receivedAt', 'preview', 'hasAttachment']
         }, 'emails']
       ]
     };
 
     const response = await this.makeRequest(request);
-    return this.getQueryResult(response, 0, 1);
+    const result = this.getQueryResult(response, 0, 1);
+    return { ...result, items: await this.sanitizeEmails(result.items, layout) };
   }
 
-  async getEmailsMetadata(mailboxId?: string, limit: number = 20, ascending: boolean = false): Promise<QueryResult> {
+  async getEmailsMetadata(mailboxId?: string, limit: number = 20, ascending: boolean = false, includeTrashSpam: boolean = false): Promise<QueryResult> {
     const session = await this.getSession();
+    const layout = await this.getMailboxLayout();
 
-    const filter = mailboxId ? { inMailbox: mailboxId } : {};
+    let filter: any = mailboxId ? { inMailbox: mailboxId } : {};
+    if (!mailboxId && !includeTrashSpam && layout.trashSpamIds.length > 0) {
+      filter = notInAnyMailbox(layout.trashSpamIds);
+    }
 
     const request: JmapRequest = {
       using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail'],
@@ -526,28 +563,29 @@ export class JmapClient {
         ['Email/get', {
           accountId: session.accountId,
           '#ids': { resultOf: 'query', name: 'Email/query', path: '/ids' },
-          properties: ['id', 'threadId', 'subject', 'from', 'to', 'replyTo', 'receivedAt', 'hasAttachment', 'keywords']
+          properties: ['id', 'threadId', 'mailboxIds', 'subject', 'from', 'to', 'replyTo', 'receivedAt', 'hasAttachment', 'keywords']
         }, 'emails']
       ]
     };
 
     const response = await this.makeRequest(request);
-    return this.getQueryResult(response, 0, 1);
+    const result = this.getQueryResult(response, 0, 1);
+    return { ...result, items: await this.sanitizeEmails(result.items, layout) };
   }
 
-  async getEmailById(id: string): Promise<any> {
+  private async fetchEmailById(id: string, includeHtml: boolean): Promise<any> {
     const session = await this.getSession();
-    
+
     const request: JmapRequest = {
       using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail'],
       methodCalls: [
         ['Email/get', {
           accountId: session.accountId,
           ids: [id],
-          properties: ['id', 'subject', 'from', 'to', 'cc', 'bcc', 'replyTo', 'receivedAt', 'textBody', 'htmlBody', 'attachments', 'bodyValues', 'messageId', 'threadId', 'inReplyTo', 'references', 'keywords', 'header:List-Unsubscribe:asURLs'],
+          properties: ['id', 'mailboxIds', 'subject', 'from', 'to', 'cc', 'bcc', 'replyTo', 'receivedAt', 'textBody', 'htmlBody', 'attachments', 'bodyValues', 'messageId', 'threadId', 'inReplyTo', 'references', 'keywords', 'header:List-Unsubscribe:asURLs'],
           bodyProperties: ['partId', 'blobId', 'type', 'size'],
           fetchTextBodyValues: true,
-          fetchHTMLBodyValues: true,
+          fetchHTMLBodyValues: includeHtml,
         }, 'email']
       ]
     };
@@ -565,6 +603,49 @@ export class JmapClient {
     }
 
     return email;
+  }
+
+  private hasUsableTextBody(email: any): boolean {
+    const parts = Array.isArray(email?.textBody) ? email.textBody : [];
+    if (parts.length === 0) return false;
+    const values = email.bodyValues && typeof email.bodyValues === 'object' ? email.bodyValues : {};
+    return parts.some((part: any) => {
+      // Some servers (e.g. Fastmail for HTML-only mail) place a text/html part
+      // in textBody; that is not a usable plain-text body.
+      if (String(part?.type || '').toLowerCase() === 'text/html') return false;
+      const value = part?.partId ? values[part.partId]?.value : undefined;
+      return typeof value === 'string' && value.trim().length > 0;
+    });
+  }
+
+  private stripHtmlBody(email: any): void {
+    const htmlParts = Array.isArray(email?.htmlBody) ? email.htmlBody : [];
+    const htmlPartIds = new Set<string>(htmlParts.map((p: any) => p?.partId).filter((id: unknown): id is string => typeof id === 'string' && id.length > 0));
+    delete email.htmlBody;
+    if (email.bodyValues && typeof email.bodyValues === 'object') {
+      for (const partId of htmlPartIds) delete email.bodyValues[partId];
+    }
+  }
+
+  async getEmailById(id: string, options: { includeHtml?: boolean } = {}): Promise<any> {
+    const includeHtml = options.includeHtml === true;
+    let email = await this.fetchEmailById(id, includeHtml);
+    if (!includeHtml) {
+      if (this.hasUsableTextBody(email)) {
+        this.stripHtmlBody(email);
+      } else {
+        const hasHtmlCandidate = (Array.isArray(email.htmlBody) && email.htmlBody.length > 0)
+          || (Array.isArray(email.textBody) && email.textBody.some((part: any) => String(part?.type || '').toLowerCase() === 'text/html'));
+        if (hasHtmlCandidate) {
+          // HTML-only email: fetch the HTML body values as a fallback.
+          email = await this.fetchEmailById(id, true);
+        } else {
+          this.stripHtmlBody(email);
+        }
+      }
+    }
+    const [sanitized] = await this.sanitizeEmails([email]);
+    return sanitized;
   }
 
   async getEmailMetadata(id: string): Promise<any> {
@@ -611,7 +692,8 @@ export class JmapClient {
       throw new Error(`Email with ID '${id}' not found or not accessible`);
     }
 
-    return email;
+    const [sanitized] = await this.sanitizeEmails([email]);
+    return sanitized;
   }
 
   async getIdentities(): Promise<any[]> {
@@ -1378,16 +1460,16 @@ export class JmapClient {
     return submissionId;
   }
 
-  async getRecentEmails(limit: number = 10, mailboxName: string | null = null, ascending: boolean = false): Promise<QueryResult> {
+  async getRecentEmails(limit: number = 10, mailboxName: string | null = null, ascending: boolean = false, includeTrashSpam: boolean = false): Promise<QueryResult> {
     const session = await this.getSession();
 
-    const mailboxes = await this.getMailboxes();
+    const layout = await this.getMailboxLayout();
 
     let filter: any;
     if (mailboxName) {
-      const targetMailbox = mailboxes.find(mb =>
+      const targetMailbox = layout.mailboxes.find(mb =>
         mb.role === mailboxName.toLowerCase() ||
-        mb.name.toLowerCase().includes(mailboxName.toLowerCase())
+        String(mb.name || '').toLowerCase().includes(mailboxName.toLowerCase())
       );
 
       if (!targetMailbox) {
@@ -1396,11 +1478,8 @@ export class JmapClient {
       filter = { inMailbox: targetMailbox.id };
     } else {
       // No mailbox given: span all folders (Sent, custom folders, ...) but
-      // keep Trash and Spam out of "recent emails".
-      const excludedIds = mailboxes
-        .filter(mb => mb.role === 'trash' || mb.role === 'junk' || mb.role === 'spam')
-        .map(mb => mb.id);
-      filter = excludedIds.length > 0 ? notInAnyMailbox(excludedIds) : {};
+      // keep Trash and Spam out of "recent emails" unless requested.
+      filter = !includeTrashSpam && layout.trashSpamIds.length > 0 ? notInAnyMailbox(layout.trashSpamIds) : {};
     }
 
     const request: JmapRequest = {
@@ -1416,13 +1495,14 @@ export class JmapClient {
         ['Email/get', {
           accountId: session.accountId,
           '#ids': { resultOf: 'query', name: 'Email/query', path: '/ids' },
-          properties: ['id', 'subject', 'from', 'to', 'replyTo', 'receivedAt', 'preview', 'hasAttachment', 'keywords', 'header:List-Unsubscribe:asURLs']
+          properties: ['id', 'mailboxIds', 'subject', 'from', 'to', 'replyTo', 'receivedAt', 'preview', 'hasAttachment', 'keywords', 'header:List-Unsubscribe:asURLs']
         }, 'emails']
       ]
     };
 
     const response = await this.makeRequest(request);
-    return this.getQueryResult(response, 0, 1);
+    const result = this.getQueryResult(response, 0, 1);
+    return { ...result, items: await this.sanitizeEmails(result.items, layout) };
   }
 
   async markEmailRead(emailId: string, read: boolean = true): Promise<void> {
@@ -2202,9 +2282,19 @@ export class JmapClient {
     return parts;
   }
 
+  private effectiveAdvancedFilters(filters: EmailQueryFilters, layout: { trashSpamIds: string[] }): EmailQueryFilters {
+    const explicitScope = Boolean(filters.mailboxId) || (filters.requiredMailboxIds?.length ?? 0) > 0;
+    if (filters.includeTrashSpam || explicitScope || layout.trashSpamIds.length === 0) return filters;
+    return {
+      ...filters,
+      excludeMailboxIds: [...new Set([...(filters.excludeMailboxIds ?? []), ...layout.trashSpamIds])],
+    };
+  }
+
   async advancedSearch(filters: EmailQueryFilters): Promise<QueryResult> {
     const session = await this.getSession();
-    const finalFilter = buildEmailQueryFilter(filters);
+    const layout = await this.getMailboxLayout();
+    const finalFilter = buildEmailQueryFilter(this.effectiveAdvancedFilters(filters, layout));
 
     const request: JmapRequest = {
       using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail'],
@@ -2219,18 +2309,20 @@ export class JmapClient {
         ['Email/get', {
           accountId: session.accountId,
           '#ids': { resultOf: 'query', name: 'Email/query', path: '/ids' },
-          properties: ['id', 'subject', 'from', 'to', 'cc', 'replyTo', 'receivedAt', 'preview', 'hasAttachment', 'keywords', 'threadId']
+          properties: ['id', 'mailboxIds', 'subject', 'from', 'to', 'cc', 'replyTo', 'receivedAt', 'preview', 'hasAttachment', 'keywords', 'threadId']
         }, 'emails']
       ]
     };
 
     const response = await this.makeRequest(request);
-    return this.getQueryResult(response, 0, 1);
+    const result = this.getQueryResult(response, 0, 1);
+    return { ...result, items: await this.sanitizeEmails(result.items, layout) };
   }
 
   async advancedSearchMetadata(filters: EmailQueryFilters): Promise<QueryResult> {
     const session = await this.getSession();
-    const finalFilter = buildEmailQueryFilter(filters);
+    const layout = await this.getMailboxLayout();
+    const finalFilter = buildEmailQueryFilter(this.effectiveAdvancedFilters(filters, layout));
 
     const request: JmapRequest = {
       using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail'],
@@ -2245,22 +2337,27 @@ export class JmapClient {
         ['Email/get', {
           accountId: session.accountId,
           '#ids': { resultOf: 'query', name: 'Email/query', path: '/ids' },
-          properties: ['id', 'threadId', 'subject', 'from', 'to', 'cc', 'replyTo', 'receivedAt', 'hasAttachment', 'keywords']
+          properties: ['id', 'threadId', 'mailboxIds', 'subject', 'from', 'to', 'cc', 'replyTo', 'receivedAt', 'hasAttachment', 'keywords']
         }, 'emails']
       ]
     };
 
     const response = await this.makeRequest(request);
-    return this.getQueryResult(response, 0, 1);
+    const result = this.getQueryResult(response, 0, 1);
+    return { ...result, items: await this.sanitizeEmails(result.items, layout) };
   }
 
-  async searchEmails(query: string, limit: number = 20, ascending: boolean = false, excludeDrafts: boolean = false): Promise<QueryResult> {
+  async searchEmails(query: string, limit: number = 20, ascending: boolean = false, excludeDrafts: boolean = false, includeTrashSpam: boolean = false): Promise<QueryResult> {
     const session = await this.getSession();
+    const layout = await this.getMailboxLayout();
 
     // A JMAP FilterCondition ANDs its properties, so text + notKeyword means
     // "matches the query AND is not a draft". Applied server-side in Email/query.
-    const filter: any = { text: query };
-    if (excludeDrafts) filter.notKeyword = '$draft';
+    const baseFilter: any = { text: query };
+    if (excludeDrafts) baseFilter.notKeyword = '$draft';
+    const filter = !includeTrashSpam && layout.trashSpamIds.length > 0
+      ? { operator: 'AND', conditions: [baseFilter, notInAnyMailbox(layout.trashSpamIds)] }
+      : baseFilter;
 
     const request: JmapRequest = {
       using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail'],
@@ -2275,24 +2372,30 @@ export class JmapClient {
         ['Email/get', {
           accountId: session.accountId,
           '#ids': { resultOf: 'query', name: 'Email/query', path: '/ids' },
-          properties: ['id', 'subject', 'from', 'to', 'replyTo', 'receivedAt', 'preview', 'hasAttachment']
+          properties: ['id', 'mailboxIds', 'subject', 'from', 'to', 'replyTo', 'receivedAt', 'preview', 'hasAttachment']
         }, 'emails']
       ]
     };
 
     const response = await this.makeRequest(request);
-    return this.getQueryResult(response, 0, 1);
+    const result = this.getQueryResult(response, 0, 1);
+    return { ...result, items: await this.sanitizeEmails(result.items, layout) };
   }
 
-  async searchEmailsMetadata(query: string, limit: number = 20, ascending: boolean = false): Promise<QueryResult> {
+  async searchEmailsMetadata(query: string, limit: number = 20, ascending: boolean = false, includeTrashSpam: boolean = false): Promise<QueryResult> {
     const session = await this.getSession();
+    const layout = await this.getMailboxLayout();
+    const baseFilter: any = { text: query };
+    const filter = !includeTrashSpam && layout.trashSpamIds.length > 0
+      ? { operator: 'AND', conditions: [baseFilter, notInAnyMailbox(layout.trashSpamIds)] }
+      : baseFilter;
 
     const request: JmapRequest = {
       using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail'],
       methodCalls: [
         ['Email/query', {
           accountId: session.accountId,
-          filter: { text: query },
+          filter,
           sort: [{ property: 'receivedAt', isAscending: ascending }],
           limit,
           calculateTotal: true
@@ -2300,13 +2403,14 @@ export class JmapClient {
         ['Email/get', {
           accountId: session.accountId,
           '#ids': { resultOf: 'query', name: 'Email/query', path: '/ids' },
-          properties: ['id', 'threadId', 'subject', 'from', 'to', 'replyTo', 'receivedAt', 'hasAttachment', 'keywords']
+          properties: ['id', 'threadId', 'mailboxIds', 'subject', 'from', 'to', 'replyTo', 'receivedAt', 'hasAttachment', 'keywords']
         }, 'emails']
       ]
     };
 
     const response = await this.makeRequest(request);
-    return this.getQueryResult(response, 0, 1);
+    const result = this.getQueryResult(response, 0, 1);
+    return { ...result, items: await this.sanitizeEmails(result.items, layout) };
   }
 
   async getThread(threadId: string, includeDrafts: boolean = false): Promise<any[]> {
@@ -2349,7 +2453,7 @@ export class JmapClient {
         ['Email/get', {
           accountId: session.accountId,
           '#ids': { resultOf: 'getThread', name: 'Thread/get', path: '/list/*/emailIds' },
-          properties: ['id', 'subject', 'from', 'to', 'cc', 'replyTo', 'receivedAt', 'preview', 'hasAttachment', 'keywords', 'threadId']
+          properties: ['id', 'mailboxIds', 'subject', 'from', 'to', 'cc', 'replyTo', 'receivedAt', 'preview', 'hasAttachment', 'keywords', 'threadId']
         }, 'emails']
       ]
     };
@@ -2366,7 +2470,8 @@ export class JmapClient {
     // so exclude them by default. Identify by the $draft keyword (survives a
     // draft moved out of the Drafts mailbox); opt back in via includeDrafts.
     const emails = this.getListResult(response, 1);
-    return includeDrafts ? emails : emails.filter((e: any) => !e.keywords?.$draft);
+    const filtered = includeDrafts ? emails : emails.filter((e: any) => !e.keywords?.$draft);
+    return this.sanitizeEmails(filtered);
   }
 
   async getThreadMetadata(threadId: string, includeDrafts: boolean = false): Promise<any[]> {
@@ -2407,7 +2512,7 @@ export class JmapClient {
         ['Email/get', {
           accountId: session.accountId,
           '#ids': { resultOf: 'getThread', name: 'Thread/get', path: '/list/*/emailIds' },
-          properties: ['id', 'threadId', 'subject', 'from', 'to', 'cc', 'replyTo', 'receivedAt', 'hasAttachment', 'keywords']
+          properties: ['id', 'threadId', 'mailboxIds', 'subject', 'from', 'to', 'cc', 'replyTo', 'receivedAt', 'hasAttachment', 'keywords']
         }, 'emails']
       ]
     };
@@ -2420,7 +2525,8 @@ export class JmapClient {
     }
 
     const emails = this.getListResult(response, 1);
-    return includeDrafts ? emails : emails.filter((e: any) => !e.keywords?.$draft);
+    const filtered = includeDrafts ? emails : emails.filter((e: any) => !e.keywords?.$draft);
+    return this.sanitizeEmails(filtered);
   }
 
   async getMailboxStats(mailboxId?: string): Promise<any> {
@@ -2465,6 +2571,7 @@ export class JmapClient {
     const session = await this.getSession();
     const mailboxes = await this.getMailboxes();
     const identities = await this.getIdentities();
+    const mailboxPaths = buildMailboxPathMap(mailboxes);
 
     // Calculate totals
     const totals = mailboxes.reduce((acc, mb) => ({
@@ -2482,6 +2589,7 @@ export class JmapClient {
       mailboxes: mailboxes.map(mb => ({
         id: mb.id,
         name: mb.name,
+        path: mailboxPaths.get(mb.id),
         role: mb.role,
         totalEmails: mb.totalEmails || 0,
         unreadEmails: mb.unreadEmails || 0
