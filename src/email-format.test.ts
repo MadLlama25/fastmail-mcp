@@ -14,6 +14,12 @@ describe('stripPreviewPadding', () => {
     assert.equal(stripPreviewPadding('plain text'), 'plain text');
     assert.equal(stripPreviewPadding(undefined), undefined);
   });
+
+  it('collapses whitespace left behind by padding and trims the ends', () => {
+    assert.equal(stripPreviewPadding('  eBay\u034F   \u034F  deal  \u200C  '), 'eBay deal');
+    assert.equal(stripPreviewPadding('Ally\uFEFF     bonus\t\nnow  '), 'Ally bonus now');
+    assert.equal(stripPreviewPadding('   '), '');
+  });
 });
 
 describe('stripNullish', () => {

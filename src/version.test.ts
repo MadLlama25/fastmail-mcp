@@ -11,8 +11,9 @@ describe('version sync', () => {
   const indexSource = read('src/index.ts');
 
   it('package.json, manifest.json and the MCP server banner agree', () => {
-    const banner = indexSource.match(/new Server\(\s*\{[^}]*version:\s*'([^']+)'/s)?.[1];
-    assert.ok(banner, 'could not find the Server version literal in src/index.ts');
+    const banner = indexSource.match(/export const SERVER_VERSION = '([^']+)'/)?.[1];
+    assert.ok(banner, 'could not find the SERVER_VERSION literal in src/index.ts');
+    assert.ok(/version:\s*SERVER_VERSION/.test(indexSource), 'Server must use SERVER_VERSION');
     assert.equal(manifest.version, pkg.version);
     assert.equal(banner, pkg.version);
   });

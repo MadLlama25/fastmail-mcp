@@ -1834,8 +1834,8 @@ describe('version sync', () => {
     const indexSrc = readFileSync(r(root, 'src', 'index.ts'), 'utf8');
     const lock = JSON.parse(readFileSync(r(root, 'package-lock.json'), 'utf8'));
 
-    const indexMatch = indexSrc.match(/version:\s*'([^']+)'/);
-    assert.ok(indexMatch, 'Could not find version string in index.ts');
+    const indexMatch = indexSrc.match(/export const SERVER_VERSION = '([^']+)'/);
+    assert.ok(indexMatch, 'Could not find SERVER_VERSION string in index.ts');
 
     assert.equal(pkg.version, manifest.version, 'package.json and manifest.json versions must match');
     assert.equal(pkg.version, indexMatch[1], 'package.json and index.ts versions must match');

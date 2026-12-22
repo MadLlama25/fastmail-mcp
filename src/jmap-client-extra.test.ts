@@ -1939,4 +1939,40 @@ describe('Trash/Spam exclusion defaults and result sanitization', () => {
       mailboxPaths: ['Gillhome.org/Catch-All'],
     });
   });
+
+  it('reports hidden Trash/Spam matches in notes when an unscoped search is empty', async () => {
+    const requests: any[] = [];
+    mock.method(client, 'makeRequest', async (req: any) => {
+      requests.push(req);
+      if (req.methodCalls[0][2] === 'hiddenTrashSpamCheck') {
+        return { methodResponses: [['Email/query', { ids: ['t1'], total: 2 }, 'hiddenTrashSpamCheck']] };
+      }
+      return queryResponse([]);
+    });
+
+    const result = await client.searchEmails('FMCP153', 10);
+    assert.deepEqual(result.items, []);
+    assert.deepEqual(result.notes, ['2 matching messages in Trash/Spam are excluded by default. Pass includeTrashSpam: true to include them.']);
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].methodCalls[0][2], 'hiddenTrashSpamCheck');
+
+    // Unscoped advanced search gets the same note.
+    requests.length = 0;
+    const advanced = await client.advancedSearch({ query: 'FMCP153' });
+    assert.deepEqual(advanced.notes, ['2 matching messages in Trash/Spam are excluded by default. Pass includeTrashSpam: true to include them.']);
+  });
+
+  it('get_recent_emails requests and returns threadId', async () => {
+    stubMailboxes(client);
+    const makeReq = mock.method(client, 'makeRequest', async () => ({
+      methodResponses: [
+        ['Email/query', { ids: ['e1'], total: 1 }, 'query'],
+        ['Email/get', { list: [{ id: 'e1', threadId: 'thread-1', subject: 'Recent' }] }, 'emails'],
+      ],
+    }));
+    const result = await client.getRecentEmails(5, 'inbox');
+    assert.equal(result.items[0].threadId, 'thread-1');
+    const props = makeReq.mock.calls[0].arguments[0].methodCalls[1][1].properties;
+    assert.ok(props.includes('threadId'));
+  });
 });
