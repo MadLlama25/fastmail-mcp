@@ -240,6 +240,8 @@ export function buildEmailQueryFilter(filters: EmailQueryFilters): any {
 export interface QueryResult<T = any> {
   items: T[];
   total?: number;
+  /** Optional human/model-readable notices, e.g. matches hidden in Trash/Spam. */
+  notes?: string[];
 }
 
 /**
@@ -349,6 +351,46 @@ export class JmapClient {
       }
     }
     return items.map(item => sanitizeEmailOutput(item, pathById));
+  }
+
+  private hiddenScopeFilter(baseFilter: any, trashSpamIds: string[]): any {
+    const scope = trashSpamIds.length === 1
+      ? { inMailbox: trashSpamIds[0] }
+      : { operator: 'OR', conditions: trashSpamIds.map(id => ({ inMailbox: id })) };
+    if (!baseFilter || Object.keys(baseFilter).length === 0) return scope;
+    return { operator: 'AND', conditions: [baseFilter, scope] };
+  }
+
+  /**
+   * Best-effort note for empty unscoped searches: count matching messages in
+   * Trash/Spam that the default filter hid. Never fails the primary search.
+   */
+  private async hiddenTrashSpamNote(baseFilter: any, trashSpamIds: string[]): Promise<string[] | undefined> {
+    if (!trashSpamIds || trashSpamIds.length === 0) return undefined;
+    try {
+      const session = await this.getSession();
+      const response = await this.makeRequest({
+        using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail'],
+        methodCalls: [
+          ['Email/query', {
+            accountId: session.accountId,
+            filter: this.hiddenScopeFilter(baseFilter, trashSpamIds),
+            limit: 1,
+            calculateTotal: true,
+          }, 'hiddenTrashSpamCheck'],
+        ],
+      });
+      const result = this.getMethodResult(response, 0);
+      const count = typeof result?.total === 'number'
+        ? result.total
+        : (Array.isArray(result?.ids) ? result.ids.length : 0);
+      if (count > 0) {
+        return [`${count} matching message${count === 1 ? '' : 's'} in Trash/Spam ${count === 1 ? 'is' : 'are'} excluded by default. Pass includeTrashSpam: true to include ${count === 1 ? 'it' : 'them'}.`];
+      }
+    } catch {
+      // The note is supplementary; keep the primary search result authoritative.
+    }
+    return undefined;
   }
 
   async getSession(): Promise<JmapSession> {
@@ -513,10 +555,9 @@ export class JmapClient {
     const session = await this.getSession();
     const layout = await this.getMailboxLayout();
 
-    let filter: any = mailboxId ? { inMailbox: mailboxId } : {};
-    if (!mailboxId && !includeTrashSpam && layout.trashSpamIds.length > 0) {
-      filter = notInAnyMailbox(layout.trashSpamIds);
-    }
+    const baseFilter: any = mailboxId ? { inMailbox: mailboxId } : {};
+    const excludedTrashSpam = !mailboxId && !includeTrashSpam && layout.trashSpamIds.length > 0;
+    const filter = excludedTrashSpam ? notInAnyMailbox(layout.trashSpamIds) : baseFilter;
 
     const request: JmapRequest = {
       using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail'],
@@ -538,17 +579,22 @@ export class JmapClient {
 
     const response = await this.makeRequest(request);
     const result = this.getQueryResult(response, 0, 1);
-    return { ...result, items: await this.sanitizeEmails(result.items, layout) };
+    const items = await this.sanitizeEmails(result.items, layout);
+    const out: QueryResult = { ...result, items };
+    if (excludedTrashSpam && (result.total ?? result.items.length) === 0) {
+      const notes = await this.hiddenTrashSpamNote(baseFilter, layout.trashSpamIds);
+      if (notes) out.notes = notes;
+    }
+    return out;
   }
 
   async getEmailsMetadata(mailboxId?: string, limit: number = 20, ascending: boolean = false, includeTrashSpam: boolean = false): Promise<QueryResult> {
     const session = await this.getSession();
     const layout = await this.getMailboxLayout();
 
-    let filter: any = mailboxId ? { inMailbox: mailboxId } : {};
-    if (!mailboxId && !includeTrashSpam && layout.trashSpamIds.length > 0) {
-      filter = notInAnyMailbox(layout.trashSpamIds);
-    }
+    const baseFilter: any = mailboxId ? { inMailbox: mailboxId } : {};
+    const excludedTrashSpam = !mailboxId && !includeTrashSpam && layout.trashSpamIds.length > 0;
+    const filter = excludedTrashSpam ? notInAnyMailbox(layout.trashSpamIds) : baseFilter;
 
     const request: JmapRequest = {
       using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail'],
@@ -570,7 +616,13 @@ export class JmapClient {
 
     const response = await this.makeRequest(request);
     const result = this.getQueryResult(response, 0, 1);
-    return { ...result, items: await this.sanitizeEmails(result.items, layout) };
+    const items = await this.sanitizeEmails(result.items, layout);
+    const out: QueryResult = { ...result, items };
+    if (excludedTrashSpam && (result.total ?? result.items.length) === 0) {
+      const notes = await this.hiddenTrashSpamNote(baseFilter, layout.trashSpamIds);
+      if (notes) out.notes = notes;
+    }
+    return out;
   }
 
   private async fetchEmailById(id: string, includeHtml: boolean): Promise<any> {
@@ -1466,6 +1518,7 @@ export class JmapClient {
     const layout = await this.getMailboxLayout();
 
     let filter: any;
+    let excludedTrashSpam = false;
     if (mailboxName) {
       const targetMailbox = layout.mailboxes.find(mb =>
         mb.role === mailboxName.toLowerCase() ||
@@ -1479,7 +1532,8 @@ export class JmapClient {
     } else {
       // No mailbox given: span all folders (Sent, custom folders, ...) but
       // keep Trash and Spam out of "recent emails" unless requested.
-      filter = !includeTrashSpam && layout.trashSpamIds.length > 0 ? notInAnyMailbox(layout.trashSpamIds) : {};
+      excludedTrashSpam = !includeTrashSpam && layout.trashSpamIds.length > 0;
+      filter = excludedTrashSpam ? notInAnyMailbox(layout.trashSpamIds) : {};
     }
 
     const request: JmapRequest = {
@@ -1495,14 +1549,20 @@ export class JmapClient {
         ['Email/get', {
           accountId: session.accountId,
           '#ids': { resultOf: 'query', name: 'Email/query', path: '/ids' },
-          properties: ['id', 'mailboxIds', 'subject', 'from', 'to', 'replyTo', 'receivedAt', 'preview', 'hasAttachment', 'keywords', 'header:List-Unsubscribe:asURLs']
+          properties: ['id', 'threadId', 'mailboxIds', 'subject', 'from', 'to', 'replyTo', 'receivedAt', 'preview', 'hasAttachment', 'keywords', 'header:List-Unsubscribe:asURLs']
         }, 'emails']
       ]
     };
 
     const response = await this.makeRequest(request);
     const result = this.getQueryResult(response, 0, 1);
-    return { ...result, items: await this.sanitizeEmails(result.items, layout) };
+    const items = await this.sanitizeEmails(result.items, layout);
+    const out: QueryResult = { ...result, items };
+    if (excludedTrashSpam && (result.total ?? result.items.length) === 0) {
+      const notes = await this.hiddenTrashSpamNote({}, layout.trashSpamIds);
+      if (notes) out.notes = notes;
+    }
+    return out;
   }
 
   async markEmailRead(emailId: string, read: boolean = true): Promise<void> {
@@ -2294,6 +2354,9 @@ export class JmapClient {
   async advancedSearch(filters: EmailQueryFilters): Promise<QueryResult> {
     const session = await this.getSession();
     const layout = await this.getMailboxLayout();
+    const explicitScope = Boolean(filters.mailboxId) || (filters.requiredMailboxIds?.length ?? 0) > 0;
+    const excludedTrashSpam = !filters.includeTrashSpam && !explicitScope && layout.trashSpamIds.length > 0;
+    const baseFilter = buildEmailQueryFilter(filters);
     const finalFilter = buildEmailQueryFilter(this.effectiveAdvancedFilters(filters, layout));
 
     const request: JmapRequest = {
@@ -2316,12 +2379,21 @@ export class JmapClient {
 
     const response = await this.makeRequest(request);
     const result = this.getQueryResult(response, 0, 1);
-    return { ...result, items: await this.sanitizeEmails(result.items, layout) };
+    const items = await this.sanitizeEmails(result.items, layout);
+    const out: QueryResult = { ...result, items };
+    if (excludedTrashSpam && (result.total ?? result.items.length) === 0) {
+      const notes = await this.hiddenTrashSpamNote(baseFilter, layout.trashSpamIds);
+      if (notes) out.notes = notes;
+    }
+    return out;
   }
 
   async advancedSearchMetadata(filters: EmailQueryFilters): Promise<QueryResult> {
     const session = await this.getSession();
     const layout = await this.getMailboxLayout();
+    const explicitScope = Boolean(filters.mailboxId) || (filters.requiredMailboxIds?.length ?? 0) > 0;
+    const excludedTrashSpam = !filters.includeTrashSpam && !explicitScope && layout.trashSpamIds.length > 0;
+    const baseFilter = buildEmailQueryFilter(filters);
     const finalFilter = buildEmailQueryFilter(this.effectiveAdvancedFilters(filters, layout));
 
     const request: JmapRequest = {
@@ -2344,7 +2416,13 @@ export class JmapClient {
 
     const response = await this.makeRequest(request);
     const result = this.getQueryResult(response, 0, 1);
-    return { ...result, items: await this.sanitizeEmails(result.items, layout) };
+    const items = await this.sanitizeEmails(result.items, layout);
+    const out: QueryResult = { ...result, items };
+    if (excludedTrashSpam && (result.total ?? result.items.length) === 0) {
+      const notes = await this.hiddenTrashSpamNote(baseFilter, layout.trashSpamIds);
+      if (notes) out.notes = notes;
+    }
+    return out;
   }
 
   async searchEmails(query: string, limit: number = 20, ascending: boolean = false, excludeDrafts: boolean = false, includeTrashSpam: boolean = false): Promise<QueryResult> {
@@ -2355,7 +2433,8 @@ export class JmapClient {
     // "matches the query AND is not a draft". Applied server-side in Email/query.
     const baseFilter: any = { text: query };
     if (excludeDrafts) baseFilter.notKeyword = '$draft';
-    const filter = !includeTrashSpam && layout.trashSpamIds.length > 0
+    const excludedTrashSpam = !includeTrashSpam && layout.trashSpamIds.length > 0;
+    const filter = excludedTrashSpam
       ? { operator: 'AND', conditions: [baseFilter, notInAnyMailbox(layout.trashSpamIds)] }
       : baseFilter;
 
@@ -2379,14 +2458,21 @@ export class JmapClient {
 
     const response = await this.makeRequest(request);
     const result = this.getQueryResult(response, 0, 1);
-    return { ...result, items: await this.sanitizeEmails(result.items, layout) };
+    const items = await this.sanitizeEmails(result.items, layout);
+    const out: QueryResult = { ...result, items };
+    if (excludedTrashSpam && (result.total ?? result.items.length) === 0) {
+      const notes = await this.hiddenTrashSpamNote(baseFilter, layout.trashSpamIds);
+      if (notes) out.notes = notes;
+    }
+    return out;
   }
 
   async searchEmailsMetadata(query: string, limit: number = 20, ascending: boolean = false, includeTrashSpam: boolean = false): Promise<QueryResult> {
     const session = await this.getSession();
     const layout = await this.getMailboxLayout();
     const baseFilter: any = { text: query };
-    const filter = !includeTrashSpam && layout.trashSpamIds.length > 0
+    const excludedTrashSpam = !includeTrashSpam && layout.trashSpamIds.length > 0;
+    const filter = excludedTrashSpam
       ? { operator: 'AND', conditions: [baseFilter, notInAnyMailbox(layout.trashSpamIds)] }
       : baseFilter;
 
@@ -2410,7 +2496,13 @@ export class JmapClient {
 
     const response = await this.makeRequest(request);
     const result = this.getQueryResult(response, 0, 1);
-    return { ...result, items: await this.sanitizeEmails(result.items, layout) };
+    const items = await this.sanitizeEmails(result.items, layout);
+    const out: QueryResult = { ...result, items };
+    if (excludedTrashSpam && (result.total ?? result.items.length) === 0) {
+      const notes = await this.hiddenTrashSpamNote(baseFilter, layout.trashSpamIds);
+      if (notes) out.notes = notes;
+    }
+    return out;
   }
 
   async getThread(threadId: string, includeDrafts: boolean = false): Promise<any[]> {

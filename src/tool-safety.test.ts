@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { confirmationRequired, requireConfirmation } from './confirm.js';
 import { TOOL_ANNOTATIONS, CONFIRM_GATED_TOOLS, applyToolPolicy, annotationsFor } from './tool-policy.js';
-import { server } from './index.js';
+import { SERVER_VERSION, server } from './index.js';
 import { ProtocolErrorCode } from '@modelcontextprotocol/server';
 
 describe('confirmationRequired', () => {
@@ -273,6 +273,19 @@ describe('tools/call confirmation gate', () => {
     }
   });
 
+  it('rejects unknown parameters instead of silently ignoring them', async () => {
+    setEnv('true');
+    try {
+      await assert.rejects(
+        () => call('get_recent_emails', { notARealParam: true }),
+        (e: any) => e.code === ProtocolErrorCode.InvalidParams
+          && /Unknown parameter 'notARealParam' for tool 'get_recent_emails'/.test(e.message),
+      );
+    } finally {
+      restore();
+    }
+  });
+
   it('accepts confirm: true (and the string "true") through the gate', async () => {
     setEnv('true');
     try {
@@ -327,6 +340,7 @@ describe('check_function_availability', () => {
     }));
     try {
       const availability = await callAvailability();
+      assert.equal(availability.version, SERVER_VERSION);
       assert.equal(availability.calendar.available, false);
       assert.doesNotMatch(availability.calendar.note, /JMAP/i);
       assert.ok(availability.email.functions.includes('reply_email'));

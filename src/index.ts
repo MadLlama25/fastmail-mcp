@@ -17,10 +17,12 @@ import { buildMailboxPathMap } from './email-format.js';
 import { pathToFileURL } from 'node:url';
 import { lstatSync, realpathSync } from 'node:fs';
 
+export const SERVER_VERSION = '1.17.0';
+
 export const server = new Server(
   {
     name: 'fastmail-mcp',
-    version: '1.17.0',
+    version: SERVER_VERSION,
   },
   {
     capabilities: {
@@ -211,14 +213,14 @@ function clampLimit(value: unknown, fallback: number, max: number): number {
 // keeping output byte-identical for paths that never had one (CalDAV, contacts
 // fallback).
 function formatQueryResult(result: QueryResult): string {
-  const { items, total } = result;
-  if (total != null) {
-    return JSON.stringify({ total, items }, null, 2);
+  const { items, total, notes } = result;
+  if (total != null || (notes && notes.length > 0)) {
+    return JSON.stringify({ ...(total != null && { total }), items, ...(notes?.length && { notes }) }, null, 2);
   }
   return JSON.stringify(items, null, 2);
 }
 
-server.setRequestHandler('tools/list', async () => {
+function buildToolDefinitions(): any[] {
   const signaturesEnabled = autoSignatureEnabled();
   const signatureNote = signaturesEnabled
     ? ' Automatic signatures are enabled (FASTMAIL_AUTO_SIGNATURE). The sending identity\'s configured signature is appended only if nonblank for the body part\'s format. Avoid duplicate sign-offs in signed parts.'
@@ -230,7 +232,7 @@ server.setRequestHandler('tools/list', async () => {
   const tools = [
       {
         name: 'list_mailboxes',
-        description: 'List mailboxes in the Fastmail account. Every mailbox includes a `path` (e.g. "Gillhome.org/Catch-All") to disambiguate duplicate leaf names. By default returns all mailboxes with full metadata; on accounts with hundreds of mailboxes the full result can exceed the MCP tool result window. Use `properties: ["id","name","parentId"]` for a slim view, and/or `parentId` to filter to one level of children.',
+        description: 'List mailboxes in the Fastmail account. Every mailbox includes a `path` (e.g. "Gillhome.org/Catch-All") to disambiguate duplicate leaf names. Default output omits the bulky `myRights` field (pass it in `properties` if needed); on accounts with hundreds of mailboxes the full result can exceed the MCP tool result window. Use `properties: ["id","name","parentId"]` for a slim view, and/or `parentId` to filter to one level of children.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1097,7 +1099,7 @@ server.setRequestHandler('tools/list', async () => {
       },
       {
         name: 'get_recent_emails',
-        description: 'Get the most recent emails across all mailboxes except Trash and Spam (pass mailboxName to scope to one folder, e.g. "inbox", or includeTrashSpam=true to include Trash/Spam when no mailboxName is given). Results include mailboxPaths. When the server reports a total match count, results are wrapped in a {"total", "items"} JSON envelope; otherwise a bare JSON array is returned.',
+        description: 'Get the most recent emails across all mailboxes except Trash and Spam (pass mailboxName to scope to one folder, e.g. "inbox", or includeTrashSpam=true to include Trash/Spam when no mailboxName is given). Results include threadId and mailboxPaths. When the server reports a total match count, results are wrapped in a {"total", "items"} JSON envelope (plus an optional notes field when matching messages were hidden in Trash/Spam); otherwise a bare JSON array is returned.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1630,7 +1632,7 @@ server.setRequestHandler('tools/list', async () => {
       },
       {
         name: 'check_function_availability',
-        description: 'Check which MCP functions are available based on account permissions. Calendar tools run over CalDAV, so calendar is reported available when CalDAV credentials are configured, regardless of the JMAP calendar capability.',
+        description: 'Check which MCP functions are available based on account permissions (includes the server version). Calendar tools run over CalDAV, so calendar is reported available when CalDAV credentials are configured, regardless of the JMAP calendar capability.',
         inputSchema: {
           type: 'object',
           properties: {},
@@ -1657,15 +1659,33 @@ server.setRequestHandler('tools/list', async () => {
       },
   ];
   const visibleTools = testToolsEnabled() ? tools : tools.filter((tool) => tool.name !== 'test_bulk_operations');
-  return {
-    tools: visibleTools.map((tool) => applyToolPolicy(tool as any, confirmRequired)),
-  };
-});
+  return visibleTools.map((tool) => applyToolPolicy(tool as any, confirmRequired));
+}
+
+server.setRequestHandler('tools/list', async () => ({
+  tools: buildToolDefinitions(),
+}));
 
 server.setRequestHandler('tools/call', async (request) => {
   const { name, arguments: args } = request.params;
 
   try {
+    const toolDef = buildToolDefinitions().find((tool) => tool.name === name);
+    if (!toolDef) {
+      throw new ProtocolError(ProtocolErrorCode.MethodNotFound, `Unknown tool: ${name}`);
+    }
+    if (args !== undefined && args !== null && (typeof args !== 'object' || Array.isArray(args))) {
+      throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Arguments for tool '${name}' must be an object.`);
+    }
+    const allowedParams = new Set(Object.keys(toolDef.inputSchema?.properties ?? {}));
+    for (const key of Object.keys((args ?? {}) as Record<string, unknown>)) {
+      if (!allowedParams.has(key)) {
+        throw new ProtocolError(
+          ProtocolErrorCode.InvalidParams,
+          `Unknown parameter '${key}' for tool '${name}'. Allowed parameters: ${[...allowedParams].join(', ') || '(none)'}.`,
+        );
+      }
+    }
 
     const client = initializeClient();
 
@@ -1685,7 +1705,13 @@ server.setRequestHandler('tools/call', async (request) => {
           !('name' in mb) || !('parentId' in mb) || (mb.parentId != null && !returnedIds.has(mb.parentId)),
         );
         const pathById = buildMailboxPathMap(needLayout ? await client.getMailboxes({ properties: ['id', 'name', 'parentId'] }) : mailboxes);
-        const withPaths = mailboxes.map((mb: any) => ({ ...mb, path: pathById.get(mb.id) ?? mb.name }));
+        const explicitProperties = Array.isArray(properties) && properties.length > 0;
+        const withPaths = mailboxes.map((mb: any) => {
+          const withPath = { ...mb, path: pathById.get(mb.id) ?? mb.name };
+          if (explicitProperties) return withPath;
+          const { myRights: _myRights, ...slim } = withPath;
+          return slim;
+        });
         return {
           content: [
             {
@@ -2760,6 +2786,7 @@ server.setRequestHandler('tools/call', async (request) => {
           : 'Calendar access not available - set FASTMAIL_CALDAV_USERNAME and FASTMAIL_CALDAV_PASSWORD';
 
         const availability = {
+          version: SERVER_VERSION,
           email: {
             available: true,
             functions: [

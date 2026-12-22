@@ -10,7 +10,11 @@ const INTERNAL_KEYWORD_PREFIX = '$x-';
  * from previews only; body values are never rewritten.
  */
 export function stripPreviewPadding(preview: unknown): unknown {
-  return typeof preview === 'string' ? preview.replace(PREVIEW_PADDING_RE, '') : preview;
+  if (typeof preview !== 'string') return preview;
+  return preview
+    .replace(PREVIEW_PADDING_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 /**
