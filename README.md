@@ -88,6 +88,8 @@ An **unofficial** Model Context Protocol (MCP) server that provides access to th
    # overwrites). Off by default; strongly recommended when the assistant reads
    # untrusted email. MCPB users can toggle "Require Confirmation" in settings.
    export FASTMAIL_REQUIRE_CONFIRM="true"
+   # Optional: expose the developer-only test_bulk_operations tool. Hidden by default.
+   # export FASTMAIL_ENABLE_TEST_TOOLS="true"
    ```
 
 ### Running the Server
@@ -136,32 +138,32 @@ You can install this server as an MCP Bundle (MCPB) for Claude Desktop using the
 
 3. Use any of the tools (e.g. `get_recent_emails`).
 
-## Available Tools (52 Total)
+## Available Tools (51 Default; 52 with `FASTMAIL_ENABLE_TEST_TOOLS`)
 
-**Response shape for list/search tools:** the query tools (`list_emails`, `list_emails_metadata`, `search_emails`, `search_emails_metadata`, `get_recent_emails`, `advanced_search`, `advanced_search_metadata`, `list_contacts`, `search_contacts`) return a `{"total", "items"}` JSON envelope — `total` is the server-reported match count, `items` the returned page. When the server reports no total, a bare array is returned.
+**Response shape for list/search tools:** the query tools (`list_emails`, `list_emails_metadata`, `search_emails`, `search_emails_metadata`, `get_recent_emails`, `advanced_search`, `advanced_search_metadata`, `list_contacts`, `search_contacts`) return a `{"total", "items"}` JSON envelope — `total` is the server-reported match count, `items` the returned page. When the server reports no total, a bare array is returned. Email results include `mailboxIds` and resolved `mailboxPaths` (e.g. `["Gillhome.org/Catch-All"]`), strip invisible Fastmail padding characters from `preview`, drop null/undefined fields, and omit internal `$x-*` keywords.
 
 **🎯 Most Popular Tools:**
 - **check_function_availability**: Check what's available and get setup guidance  
-- **test_bulk_operations**: Safely test bulk operations with dry-run mode
 - **send_email**: Full-featured email sending with proper draft/sent handling
 - **advanced_search**: Powerful multi-criteria email filtering
 - **get_recent_emails**: Quick access to recent emails from any mailbox
 
 ### Email Tools
 
-- **list_mailboxes**: Get all mailboxes in your account. On accounts with many mailboxes the full output can be large — pass `properties` for a slim view.
+- **list_mailboxes**: Get all mailboxes in your account. Every mailbox includes a `path` (e.g. `Gillhome.org/Catch-All`) to disambiguate duplicate leaf names. On accounts with many mailboxes the full output can be large — pass `properties` for a slim view.
   - Parameters: `properties` (optional array of fields to return), `parentId` (optional; only children of this mailbox, `null` for top level)
 - **get_mailbox_by_name**: Look up a mailbox by its full path from the root (e.g. `Inbox/Receipts`)
   - Parameters: `path` (required)
 - **create_mailbox**: Create a new mailbox (folder/label)
   - Parameters: `name` (required), `parentId` (optional, omit or null for top level)
 - **list_emails**: List emails from a specific mailbox or all mailboxes
-  - Parameters: `mailboxId` (optional), `limit` (default: 20, max: 100), `ascending` (optional, oldest first)
+  - Parameters: `mailboxId` (optional), `limit` (default: 20, max: 100), `ascending` (optional, oldest first), `includeTrashSpam` (optional, default false; when `mailboxId` is omitted, Trash and Spam are excluded unless true)
 - **list_emails_metadata**: List emails from a mailbox, metadata only (headers, no body content)
-  - Parameters: `mailboxId` (optional), `limit` (default: 20, max: 100), `ascending` (optional, oldest first)
-- **get_email**: Get a specific email by ID
-  - Parameters: `emailId` (required)
-- **get_email_metadata**: Get a specific email's metadata only (allowlisted headers, no body)
+  - Parameters: `mailboxId` (optional), `limit` (default: 20, max: 100), `ascending` (optional, oldest first), `includeTrashSpam` (optional, default false)
+- **get_email**: Get a specific email by ID. Returns the text body by default (HTML body/HTML body values are omitted when a usable text body exists); HTML is returned automatically for HTML-only messages.
+  - Parameters: `emailId` (required), `includeHtml` (optional, default false; include `htmlBody`/HTML `bodyValues`)
+  - Results include `mailboxIds`/`mailboxPaths`, cleaned preview text, and meaningful keywords only.
+- **get_email_metadata**: Get a specific email's metadata only (allowlisted headers, no body; includes `mailboxIds`/`mailboxPaths`)
   - Parameters: `emailId` (required)
 - **send_email**: Send an email (supports threading via optional `inReplyTo` and `references` headers)
   - Parameters: `to` (required — array or comma-separated string), `cc` (optional array), `bcc` (optional array), `from` (optional), `mailboxId` (optional), `subject` (required), `textBody` (optional), `htmlBody` (optional), `inReplyTo` (optional array), `references` (optional array), `replyTo` (optional array), `attachments` (optional array — see [Email attachments on send](#email-attachments-on-send))
@@ -174,14 +176,14 @@ You can install this server as an MCP Bundle (MCPB) for Claude Desktop using the
 - **send_draft**: Send an existing draft. If the post-send move-to-Sent/draft-keyword cleanup cannot be confirmed, the tool returns a warning with the message ID; do not resend it.
   - Parameters: `emailId` (required)
 - **search_emails**: Search emails by content
-  - Parameters: `query` (required), `limit` (default: 20, max: 100), `ascending` (optional, oldest first), `excludeDrafts` (optional, omit draft messages)
+  - Parameters: `query` (required), `limit` (default: 20, max: 100), `ascending` (optional, oldest first), `excludeDrafts` (optional, omit draft messages), `includeTrashSpam` (optional, default false)
   - Drafts are **included by default**. Set `excludeDrafts: true` to filter them out server-side.
-  - Searches **all mailboxes including Trash and Spam**. For cleanup/verification flows, exclude the Trash mailbox explicitly (e.g. `advanced_search` with `excludeMailboxIds`) rather than trusting a bare search count.
+  - Searches all mailboxes **except Trash and Spam by default**. Set `includeTrashSpam: true` to include Trash and Spam (for cleanup/verification flows, pass this or use `advanced_search` with an explicit Trash `mailboxId`).
 - **get_recent_emails**: Get the most recent emails (inspired by JMAP-Samples top-ten)
-  - Parameters: `limit` (default: 10, max: 50), `mailboxName` (optional), `ascending` (optional, oldest first)
-  - When `mailboxName` is omitted, all mailboxes are searched **except Trash and Spam**. Pass a mailbox name (e.g. `'inbox'`, `'sent'`) to scope to one folder.
-- **search_emails_metadata**: Search emails by content, returning metadata only
-  - Parameters: `query` (required), `limit` (default: 20, max: 100), `ascending` (optional, oldest first)
+  - Parameters: `limit` (default: 10, max: 50), `mailboxName` (optional), `ascending` (optional, oldest first), `includeTrashSpam` (optional, default false)
+  - When `mailboxName` is omitted, all mailboxes are searched **except Trash and Spam** unless `includeTrashSpam: true`. Pass a mailbox name (e.g. `'inbox'`, `'sent'`) to scope to one folder.
+- **search_emails_metadata**: Search emails by content, returning metadata only (Trash and Spam excluded by default)
+  - Parameters: `query` (required), `limit` (default: 20, max: 100), `ascending` (optional, oldest first), `includeTrashSpam` (optional, default false)
 - **mark_email_read**: Mark an email as read or unread
   - Parameters: `emailId` (required), `read` (default: true)
 - **pin_email**: Pin or unpin an email
@@ -208,9 +210,9 @@ You can install this server as an MCP Bundle (MCPB) for Claude Desktop using the
   - Parameters: `emailId` (required), `attachmentId` (required), `remotePath` (required, relative), `overwrite` (default false), `createParents` (default true)
   - The storage server and credentials come from `FASTMAIL_WEBDAV_*` env config; the tool only chooses the relative path beneath that base. Existing files are never replaced unless `overwrite: true`.
 - **advanced_search**: Advanced email search with multiple criteria
-  - Parameters: `query` (optional), `from` (optional), `to` (optional), `subject` (optional), `hasAttachment` (optional), `isUnread` (optional), `isPinned` (optional), `mailboxId` (optional), `requiredMailboxIds` (optional array — email must be in ALL of these), `excludeMailboxIds` (optional array — exclude emails in any of these), `after` (optional), `before` (optional), `limit` (default: 50, max: 100), `ascending` (optional, oldest first)
-  - Like `search_emails`, searches **all mailboxes including Trash and Spam** — scope with `mailboxId`/`excludeMailboxIds` when that matters. (`get_recent_emails` is the one that excludes Trash/Spam by default.)
-- **advanced_search_metadata**: Same filters as `advanced_search`, metadata-only results (no body content)
+  - Parameters: `query` (optional), `from` (optional), `to` (optional), `subject` (optional), `hasAttachment` (optional), `isUnread` (optional), `isPinned` (optional), `mailboxId` (optional), `requiredMailboxIds` (optional array — email must be in ALL of these), `excludeMailboxIds` (optional array — exclude emails in any of these), `after` (optional), `before` (optional), `limit` (default: 50, max: 100), `ascending` (optional, oldest first), `includeTrashSpam` (optional, default false)
+  - Unscoped searches exclude **Trash and Spam** by default; set `includeTrashSpam: true` to include them. Explicit mailbox scopes (`mailboxId`/`requiredMailboxIds`) are honored as given.
+- **advanced_search_metadata**: Same filters as `advanced_search`, metadata-only results (no body content; Trash/Spam excluded by default for unscoped searches)
 - **get_thread**: Get all emails in a conversation thread
   - Parameters: `threadId` (required), `includeDrafts` (optional, include in-progress drafts)
   - Draft messages are **excluded by default** (an in-progress reply is noise when reading a conversation). Set `includeDrafts: true` to include them. Drafts are identified by the `$draft` keyword, so the asymmetry with `search_emails` (which includes drafts by default) is deliberate: a search should still find everything you've written.
@@ -276,7 +278,7 @@ You can install this server as an MCP Bundle (MCPB) for Claude Desktop using the
 
 - **list_identities**: List sending identities (email addresses that can be used for sending)
 - **check_function_availability**: Check which functions are available based on account permissions (includes setup guidance). Calendar tools run over CalDAV, so calendar is reported available when CalDAV credentials are configured, regardless of the JMAP calendar capability.
-- **test_bulk_operations**: Safely test bulk operations with dry-run mode
+- **test_bulk_operations**: Opt-in developer/testing tool, hidden from `tools/list` and availability unless `FASTMAIL_ENABLE_TEST_TOOLS=1` (or `true`/`yes`/`on`). Safely tests bulk operations with dry-run mode.
   - Parameters: `dryRun` (default: true), `limit` (default: 3)
 
 ## API Information
@@ -481,7 +483,7 @@ If contacts functions return "Forbidden" errors:
 
 Use the built-in testing tools:
 - **check_function_availability**: See what's available and get setup help
-- **test_bulk_operations**: Safely test bulk operations without making changes
+- **test_bulk_operations**: Opt-in (`FASTMAIL_ENABLE_TEST_TOOLS=1`) safe dry-run bulk operation test
 
 For more detailed error information, check the console output when running the server.
 
@@ -515,6 +517,11 @@ delete data, or overwrite files. Defenses in this server:
 - **Metadata-only reads**: `list_emails_metadata`, `get_email_metadata`,
   `search_emails_metadata`, `advanced_search_metadata`, and `get_thread_metadata` return
   headers without bodies/previews when the workflow does not need content.
+- **Leaner email responses**: `get_email` returns text by default (HTML only with
+  `includeHtml: true` or when no usable text body exists); search/list tools exclude
+  Trash and Spam by default (`includeTrashSpam: true` to opt in); previews strip
+  invisible Fastmail padding characters; null fields and internal `$x-*` keywords are
+  omitted; results include `mailboxIds`/`mailboxPaths`.
 - **Confinement**: local attachment reads/writes stay inside `FASTMAIL_DOWNLOAD_DIR`;
   WebDAV paths are relative under the configured base URL; credentials never travel to
   unconfigured hosts or through redirects.

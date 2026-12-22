@@ -13,6 +13,7 @@ import { resolveReplyRecipients, shouldSendReply } from './reply.js';
 import { formatPostSendCleanupWarning } from './error-format.js';
 import { confirmationRequired, requireConfirmation } from './confirm.js';
 import { applyToolPolicy } from './tool-policy.js';
+import { buildMailboxPathMap } from './email-format.js';
 import { pathToFileURL } from 'node:url';
 import { lstatSync, realpathSync } from 'node:fs';
 
@@ -166,6 +167,14 @@ function initializeWebDAVClient(): WebDAVFilesClient | null {
   return webdavClient;
 }
 
+// Development/testing-only tools (currently test_bulk_operations) are hidden
+// from tools/list and availability unless explicitly enabled.
+function testToolsEnabled(): boolean {
+  const raw = process.env.FASTMAIL_ENABLE_TEST_TOOLS;
+  if (typeof raw !== 'string') return false;
+  return ['1', 'true', 'yes', 'on'].includes(raw.trim().toLowerCase());
+}
+
 function getDownloadDir(): string | undefined {
   return findEnvValue([
     'FASTMAIL_DOWNLOAD_DIR',
@@ -221,7 +230,7 @@ server.setRequestHandler('tools/list', async () => {
   const tools = [
       {
         name: 'list_mailboxes',
-        description: 'List mailboxes in the Fastmail account. By default returns all mailboxes with full metadata; on accounts with hundreds of mailboxes the full result can exceed the MCP tool result window. Use `properties: ["id","name","parentId"]` for a slim view, and/or `parentId` to filter to one level of children.',
+        description: 'List mailboxes in the Fastmail account. Every mailbox includes a `path` (e.g. "Gillhome.org/Catch-All") to disambiguate duplicate leaf names. By default returns all mailboxes with full metadata; on accounts with hundreds of mailboxes the full result can exceed the MCP tool result window. Use `properties: ["id","name","parentId"]` for a slim view, and/or `parentId` to filter to one level of children.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -271,13 +280,13 @@ server.setRequestHandler('tools/list', async () => {
       },
       {
         name: 'list_emails',
-        description: 'List emails from a mailbox. When the server reports a total match count, results are wrapped in a {"total", "items"} JSON envelope; otherwise a bare JSON array is returned.',
+        description: 'List emails from a mailbox. Without mailboxId, searches all folders except Trash and Spam (set includeTrashSpam=true to include them). Each result includes mailboxIds/mailboxPaths, cleaned previews, and only meaningful keywords. When the server reports a total match count, results are wrapped in a {"total", "items"} JSON envelope; otherwise a bare JSON array is returned.',
         inputSchema: {
           type: 'object',
           properties: {
             mailboxId: {
               type: 'string',
-              description: 'ID of the mailbox to list emails from (optional, defaults to all)',
+              description: 'ID of the mailbox to list emails from (optional, defaults to all except Trash and Spam)',
             },
             limit: {
               type: ['number', 'string'],
@@ -287,19 +296,23 @@ server.setRequestHandler('tools/list', async () => {
             ascending: {
               type: 'boolean',
               description: 'Sort oldest first instead of newest first (default: false)',
+            },
+            includeTrashSpam: {
+              type: 'boolean',
+              description: 'Include Trash and Spam when mailboxId is omitted (default: false; Trash and Spam are excluded)',
             },
           },
         },
       },
       {
         name: 'list_emails_metadata',
-        description: 'Same as list_emails (lists emails from a mailbox, optionally filtered by mailboxId, with paging and sort) but returns ONLY metadata fields on each result — id, threadId, subject, from, to, replyTo, receivedAt, hasAttachment, keywords. Does NOT return preview or any body-derived content. Use in privacy-sensitive flows where the workflow needs only the envelope (e.g. customer-mail least-privilege scans, or any caller forbidden from ingesting message bodies). Pair with get_email_metadata for follow-up lookups that should also stay header-only. When the server reports a total match count, results are wrapped in a {"total", "items"} JSON envelope; otherwise a bare JSON array is returned.',
+        description: 'Same as list_emails (lists emails from a mailbox, optionally filtered by mailboxId, with paging and sort; Trash and Spam excluded by default when mailboxId is omitted) but returns ONLY metadata fields on each result — id, threadId, mailboxIds, mailboxPaths, subject, from, to, replyTo, receivedAt, hasAttachment, keywords (internal $x-* keywords removed). Does NOT return preview or any body-derived content. Use in privacy-sensitive flows where the workflow needs only the envelope (e.g. customer-mail least-privilege scans, or any caller forbidden from ingesting message bodies). Pair with get_email_metadata for follow-up lookups that should also stay header-only. When the server reports a total match count, results are wrapped in a {"total", "items"} JSON envelope; otherwise a bare JSON array is returned.',
         inputSchema: {
           type: 'object',
           properties: {
             mailboxId: {
               type: 'string',
-              description: 'ID of the mailbox to list emails from (optional, defaults to all)',
+              description: 'ID of the mailbox to list emails from (optional, defaults to all except Trash and Spam)',
             },
             limit: {
               type: ['number', 'string'],
@@ -310,18 +323,26 @@ server.setRequestHandler('tools/list', async () => {
               type: 'boolean',
               description: 'Sort oldest first instead of newest first (default: false)',
             },
+            includeTrashSpam: {
+              type: 'boolean',
+              description: 'Include Trash and Spam when mailboxId is omitted (default: false; Trash and Spam are excluded)',
+            },
           },
         },
       },
       {
         name: 'get_email',
-        description: 'Get a specific email by ID',
+        description: 'Get a specific email by ID. Returns the text body by default and omits htmlBody/HTML body values when a usable text body exists; pass includeHtml=true to also receive HTML. HTML is returned automatically when the email has no usable text body. Includes mailboxIds/mailboxPaths (folder locations), cleaned previews, and meaningful keywords only.',
         inputSchema: {
           type: 'object',
           properties: {
             emailId: {
               type: 'string',
               description: 'ID of the email to retrieve',
+            },
+            includeHtml: {
+              type: 'boolean',
+              description: 'Include htmlBody and HTML body values (default: false; HTML is still returned automatically when there is no usable text body)',
             },
           },
           required: ['emailId'],
@@ -330,10 +351,11 @@ server.setRequestHandler('tools/list', async () => {
           // Raise the per-tool result size limit honoured by Claude Code
           // (v2.1.91+) and other MCP clients that respect this annotation.
           // get_email returns the full Email object including textBody/
-          // htmlBody/bodyValues/attachments — promotional newsletters and
-          // policy-update emails routinely exceed the default ~25KB inline
-          // budget and get spilled to a temp file by the harness, which
-          // then forces the caller to do its own file-read recovery.
+          // bodyValues/attachments (and htmlBody when requested or text is
+          // absent) — promotional newsletters and policy-update emails
+          // routinely exceed the default ~25KB inline budget and get spilled
+          // to a temp file by the harness, which then forces the caller to do
+          // its own file-read recovery.
           // 500000 chars (~500KB) covers virtually all real-world email
           // payloads while remaining well under the MCP hard ceiling.
           'anthropic/maxResultSizeChars': 500000,
@@ -341,7 +363,7 @@ server.setRequestHandler('tools/list', async () => {
       },
       {
         name: 'get_email_metadata',
-        description: 'Get headers/metadata for an email — sender, recipients, subject, date, threading, mailbox membership, keywords (read/flagged/etc.), size, and whether an attachment is present — but NOT the body, preview, or any rendered text. Useful when a workflow needs to classify or route an email without ingesting its content (e.g. customer-mail least-privilege flows where reading bodies is forbidden, or skills that only need to verify post-archive folder placement). The return shape is the standard JMAP Email object restricted to a strict header-only allowlist.',
+        description: 'Get headers/metadata for an email — sender, recipients, subject, date, threading, mailbox membership (mailboxIds and resolved mailboxPaths), keywords (read/flagged/etc.; internal $x-* keywords removed), size, and whether an attachment is present — but NOT the body, preview, or any rendered text. Useful when a workflow needs to classify or route an email without ingesting its content (e.g. customer-mail least-privilege flows where reading bodies are forbidden, or skills that only need to verify post-archive folder placement). The return shape is the standard JMAP Email object restricted to a strict header-only allowlist.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -651,7 +673,7 @@ server.setRequestHandler('tools/list', async () => {
       {
         name: 'search_emails',
         description:
-          'Full-text search of email body and subject. Does not filter by sender, recipient, or date — use advanced_search for field-specific filtering. Drafts are included by default; set excludeDrafts=true to omit draft messages from results. When the server reports a total match count, results are wrapped in a {"total", "items"} JSON envelope; otherwise a bare JSON array is returned.',
+          'Full-text search of email body and subject. Does not filter by sender, recipient, or date — use advanced_search for field-specific filtering. Drafts are included by default; set excludeDrafts=true to omit draft messages from results. Trash and Spam are excluded by default; set includeTrashSpam=true to include them. Results include mailboxIds/mailboxPaths, cleaned previews, and meaningful keywords only. When the server reports a total match count, results are wrapped in a {"total", "items"} JSON envelope; otherwise a bare JSON array is returned.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -672,13 +694,17 @@ server.setRequestHandler('tools/list', async () => {
               type: 'boolean',
               description: 'Omit draft messages from results (default: false, drafts included). Filtered server-side via the $draft keyword.',
             },
+            includeTrashSpam: {
+              type: 'boolean',
+              description: 'Include messages in Trash and Spam (default: false; Trash and Spam are excluded)',
+            },
           },
           required: ['query'],
         },
       },
       {
         name: 'search_emails_metadata',
-        description: 'Same as search_emails (free-text search across subject and body) but returns ONLY metadata on each match — id, threadId, subject, from, to, replyTo, receivedAt, hasAttachment, keywords. The query still searches body text on the server side; only the result envelopes come back, never preview or body excerpts. Use when a content match is required (e.g. "find all messages mentioning X") but the matches must not surface body fragments to the caller. When the server reports a total match count, results are wrapped in a {"total", "items"} JSON envelope; otherwise a bare JSON array is returned.',
+        description: 'Same as search_emails (free-text search across subject and body; Trash and Spam excluded by default) but returns ONLY metadata on each match — id, threadId, mailboxIds, mailboxPaths, subject, from, to, replyTo, receivedAt, hasAttachment, keywords (internal $x-* keywords removed). The query still searches body text on the server side; only the result envelopes come back, never preview or body excerpts. Use when a content match is required (e.g. "find all messages mentioning X") but the matches must not surface body fragments to the caller. When the server reports a total match count, results are wrapped in a {"total", "items"} JSON envelope; otherwise a bare JSON array is returned.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -694,6 +720,10 @@ server.setRequestHandler('tools/list', async () => {
             ascending: {
               type: 'boolean',
               description: 'Sort oldest first instead of newest first (default: false)',
+            },
+            includeTrashSpam: {
+              type: 'boolean',
+              description: 'Include messages in Trash and Spam (default: false; Trash and Spam are excluded)',
             },
           },
           required: ['query'],
@@ -1067,7 +1097,7 @@ server.setRequestHandler('tools/list', async () => {
       },
       {
         name: 'get_recent_emails',
-        description: 'Get the most recent emails across all mailboxes except Trash and Spam (pass mailboxName to scope to one folder, e.g. "inbox"). When the server reports a total match count, results are wrapped in a {"total", "items"} JSON envelope; otherwise a bare JSON array is returned.',
+        description: 'Get the most recent emails across all mailboxes except Trash and Spam (pass mailboxName to scope to one folder, e.g. "inbox", or includeTrashSpam=true to include Trash/Spam when no mailboxName is given). Results include mailboxPaths. When the server reports a total match count, results are wrapped in a {"total", "items"} JSON envelope; otherwise a bare JSON array is returned.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1083,6 +1113,10 @@ server.setRequestHandler('tools/list', async () => {
             ascending: {
               type: 'boolean',
               description: 'Sort oldest first instead of newest first (default: false)',
+            },
+            includeTrashSpam: {
+              type: 'boolean',
+              description: 'Include Trash and Spam when mailboxName is omitted (default: false; Trash and Spam are excluded)',
             },
           },
         },
@@ -1281,7 +1315,7 @@ server.setRequestHandler('tools/list', async () => {
       },
       {
         name: 'advanced_search',
-        description: 'Advanced email search with multiple criteria. Mailbox scoping supports a single mailbox (mailboxId), an intersection of multiple mailboxes (requiredMailboxIds — must be a member of ALL listed mailboxes), and exclusion (excludeMailboxIds — member of NONE of the listed mailboxes), alongside the standard sender / recipient / subject / free-text / date / attachment / unread / pinned filters. When the server reports a total match count, results are wrapped in a {"total", "items"} JSON envelope; otherwise a bare JSON array is returned.',
+        description: 'Advanced email search with multiple criteria. Mailbox scoping supports a single mailbox (mailboxId), an intersection of multiple mailboxes (requiredMailboxIds — must be a member of ALL listed mailboxes), and exclusion (excludeMailboxIds — member of NONE of the listed mailboxes), alongside the standard sender / recipient / subject / free-text / date / attachment / unread / pinned filters. Unscoped searches exclude Trash and Spam by default; set includeTrashSpam=true to include them. Results include mailboxIds/mailboxPaths, cleaned previews, and meaningful keywords only. When the server reports a total match count, results are wrapped in a {"total", "items"} JSON envelope; otherwise a bare JSON array is returned.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1343,13 +1377,17 @@ server.setRequestHandler('tools/list', async () => {
             ascending: {
               type: 'boolean',
               description: 'Sort oldest first instead of newest first (default: false)',
+            },
+            includeTrashSpam: {
+              type: 'boolean',
+              description: 'Include Trash and Spam when no mailbox scope is given (default: false; Trash and Spam are excluded)',
             },
           },
         },
       },
       {
         name: 'advanced_search_metadata',
-        description: 'Same filter capabilities as advanced_search (single-mailbox scoping via mailboxId, multi-mailbox intersection via requiredMailboxIds, exclusion via excludeMailboxIds, plus sender / recipient / subject / free text / date / attachment / unread / pinned) but returns ONLY metadata on each match — id, threadId, subject, from, to, cc, replyTo, receivedAt, hasAttachment, keywords. Does NOT return preview or any body-derived content. Use in privacy-sensitive flows where the routing decision is made from headers alone — for example, when classifying customer mail by sender / recipient / subject / thread state without ingesting body content. The free-text query still searches body content on the server side; only the result envelope comes back without body excerpts. When the server reports a total match count, results are wrapped in a {"total", "items"} JSON envelope; otherwise a bare JSON array is returned.',
+        description: 'Same filter capabilities as advanced_search (single-mailbox scoping via mailboxId, multi-mailbox intersection via requiredMailboxIds, exclusion via excludeMailboxIds, plus sender / recipient / subject / free text / date / attachment / unread / pinned; Trash and Spam excluded by default for unscoped searches) but returns ONLY metadata on each match — id, threadId, mailboxIds, mailboxPaths, subject, from, to, cc, replyTo, receivedAt, hasAttachment, keywords (internal $x-* keywords removed). Does NOT return preview or any body-derived content. Use in privacy-sensitive flows where the routing decision is made from headers alone — for example, when classifying customer mail by sender / recipient / subject / thread state without ingesting body content. The free-text query still searches body content on the server side; only the result envelope comes back without body excerpts. When the server reports a total match count, results are wrapped in a {"total", "items"} JSON envelope; otherwise a bare JSON array is returned.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1411,6 +1449,10 @@ server.setRequestHandler('tools/list', async () => {
             ascending: {
               type: 'boolean',
               description: 'Sort oldest first instead of newest first (default: false)',
+            },
+            includeTrashSpam: {
+              type: 'boolean',
+              description: 'Include Trash and Spam when no mailbox scope is given (default: false; Trash and Spam are excluded)',
             },
           },
         },
@@ -1596,7 +1638,7 @@ server.setRequestHandler('tools/list', async () => {
       },
       {
         name: 'test_bulk_operations',
-        description: 'Test bulk operations by finding recent emails and performing safe operations (mark read/unread)',
+        description: 'Opt-in developer/testing tool (hidden unless FASTMAIL_ENABLE_TEST_TOOLS=1). Tests bulk operations by finding recent emails and performing safe operations (mark read/unread).',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1614,8 +1656,9 @@ server.setRequestHandler('tools/list', async () => {
         },
       },
   ];
+  const visibleTools = testToolsEnabled() ? tools : tools.filter((tool) => tool.name !== 'test_bulk_operations');
   return {
-    tools: tools.map((tool) => applyToolPolicy(tool as any, confirmRequired)),
+    tools: visibleTools.map((tool) => applyToolPolicy(tool as any, confirmRequired)),
   };
 });
 
@@ -1637,11 +1680,17 @@ server.setRequestHandler('tools/call', async (request) => {
           options.parentId = parentId ?? null;
         }
         const mailboxes = await client.getMailboxes(options);
+        const returnedIds = new Set(mailboxes.map((mb: any) => mb.id));
+        const needLayout = mailboxes.length > 0 && mailboxes.some((mb: any) =>
+          !('name' in mb) || !('parentId' in mb) || (mb.parentId != null && !returnedIds.has(mb.parentId)),
+        );
+        const pathById = buildMailboxPathMap(needLayout ? await client.getMailboxes({ properties: ['id', 'name', 'parentId'] }) : mailboxes);
+        const withPaths = mailboxes.map((mb: any) => ({ ...mb, path: pathById.get(mb.id) ?? mb.name }));
         return {
           content: [
             {
               type: 'text',
-              text: JSON.stringify(mailboxes, null, 2),
+              text: JSON.stringify(withPaths, null, 2),
             },
           ],
         };
@@ -1683,9 +1732,14 @@ server.setRequestHandler('tools/call', async (request) => {
       }
 
       case 'list_emails': {
-        const { mailboxId, limit, ascending } = args as any;
+        const { mailboxId, limit, ascending, includeTrashSpam } = args as any;
         const validLimit = Math.min(Math.max(Number(limit) || 20, 1), 100);
-        const result = await client.getEmails(mailboxId, validLimit, coerceStrictBool(ascending, 'ascending') ?? false);
+        const result = await client.getEmails(
+          mailboxId,
+          validLimit,
+          coerceStrictBool(ascending, 'ascending') ?? false,
+          coerceStrictBool(includeTrashSpam, 'includeTrashSpam') ?? false,
+        );
         return {
           content: [
             {
@@ -1697,9 +1751,14 @@ server.setRequestHandler('tools/call', async (request) => {
       }
 
       case 'list_emails_metadata': {
-        const { mailboxId, limit, ascending } = (args ?? {}) as any;
+        const { mailboxId, limit, ascending, includeTrashSpam } = (args ?? {}) as any;
         const validLimit = Math.min(Math.max(Number(limit) || 20, 1), 100);
-        const result = await client.getEmailsMetadata(mailboxId, validLimit, coerceStrictBool(ascending, 'ascending') ?? false);
+        const result = await client.getEmailsMetadata(
+          mailboxId,
+          validLimit,
+          coerceStrictBool(ascending, 'ascending') ?? false,
+          coerceStrictBool(includeTrashSpam, 'includeTrashSpam') ?? false,
+        );
         return {
           content: [
             {
@@ -1711,11 +1770,13 @@ server.setRequestHandler('tools/call', async (request) => {
       }
 
       case 'get_email': {
-        const { emailId } = args as any;
+        const { emailId, includeHtml } = args as any;
         if (!emailId) {
           throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'emailId is required');
         }
-        const email = await client.getEmailById(emailId);
+        const email = await client.getEmailById(emailId, {
+          includeHtml: coerceStrictBool(includeHtml, 'includeHtml') ?? false,
+        });
         return {
           content: [
             {
@@ -1955,12 +2016,18 @@ server.setRequestHandler('tools/call', async (request) => {
       }
 
       case 'search_emails': {
-        const { query, limit, ascending, excludeDrafts } = args as any;
+        const { query, limit, ascending, excludeDrafts, includeTrashSpam } = args as any;
         if (!query) {
           throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'query is required');
         }
         const validLimit = Math.min(Math.max(Number(limit) || 20, 1), 100);
-        const result = await client.searchEmails(query, validLimit, coerceStrictBool(ascending, 'ascending') ?? false, coerceStrictBool(excludeDrafts, 'excludeDrafts') ?? false);
+        const result = await client.searchEmails(
+          query,
+          validLimit,
+          coerceStrictBool(ascending, 'ascending') ?? false,
+          coerceStrictBool(excludeDrafts, 'excludeDrafts') ?? false,
+          coerceStrictBool(includeTrashSpam, 'includeTrashSpam') ?? false,
+        );
         return {
           content: [
             {
@@ -1972,12 +2039,17 @@ server.setRequestHandler('tools/call', async (request) => {
       }
 
       case 'search_emails_metadata': {
-        const { query, limit, ascending } = (args ?? {}) as any;
+        const { query, limit, ascending, includeTrashSpam } = (args ?? {}) as any;
         if (!query) {
           throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'query is required');
         }
         const validLimit = Math.min(Math.max(Number(limit) || 20, 1), 100);
-        const result = await client.searchEmailsMetadata(query, validLimit, coerceStrictBool(ascending, 'ascending') ?? false);
+        const result = await client.searchEmailsMetadata(
+          query,
+          validLimit,
+          coerceStrictBool(ascending, 'ascending') ?? false,
+          coerceStrictBool(includeTrashSpam, 'includeTrashSpam') ?? false,
+        );
         return {
           content: [
             {
@@ -2196,9 +2268,14 @@ server.setRequestHandler('tools/call', async (request) => {
       }
 
       case 'get_recent_emails': {
-        const { limit, mailboxName = null, ascending } = args as any;
+        const { limit, mailboxName = null, ascending, includeTrashSpam } = args as any;
         const client = initializeClient();
-        const result = await client.getRecentEmails(clampLimit(limit, 10, 50), mailboxName, coerceStrictBool(ascending, 'ascending') ?? false);
+        const result = await client.getRecentEmails(
+          clampLimit(limit, 10, 50),
+          mailboxName,
+          coerceStrictBool(ascending, 'ascending') ?? false,
+          coerceStrictBool(includeTrashSpam, 'includeTrashSpam') ?? false,
+        );
         return {
           content: [
             {
@@ -2435,7 +2512,7 @@ server.setRequestHandler('tools/call', async (request) => {
       }
 
       case 'advanced_search': {
-        const { query, from, to, subject, hasAttachment, isUnread, isPinned, mailboxId, requiredMailboxIds, excludeMailboxIds, after, before, limit, ascending } = args as any;
+        const { query, from, to, subject, hasAttachment, isUnread, isPinned, mailboxId, requiredMailboxIds, excludeMailboxIds, after, before, limit, ascending, includeTrashSpam } = args as any;
         const client = initializeClient();
         const validLimit = Math.min(Math.max(Number(limit) || 50, 1), 100);
         const result = await client.advancedSearch({
@@ -2448,6 +2525,7 @@ server.setRequestHandler('tools/call', async (request) => {
           excludeMailboxIds: coerceStringArray(excludeMailboxIds),
           after, before, limit: validLimit,
           ascending: coerceStrictBool(ascending, 'ascending') ?? false,
+          includeTrashSpam: coerceStrictBool(includeTrashSpam, 'includeTrashSpam') ?? false,
         });
         return {
           content: [
@@ -2460,7 +2538,7 @@ server.setRequestHandler('tools/call', async (request) => {
       }
 
       case 'advanced_search_metadata': {
-        const { query, from, to, subject, hasAttachment, isUnread, isPinned, mailboxId, requiredMailboxIds, excludeMailboxIds, after, before, limit, ascending } = (args ?? {}) as any;
+        const { query, from, to, subject, hasAttachment, isUnread, isPinned, mailboxId, requiredMailboxIds, excludeMailboxIds, after, before, limit, ascending, includeTrashSpam } = (args ?? {}) as any;
         const client = initializeClient();
         const validLimit = Math.min(Math.max(Number(limit) || 50, 1), 100);
         const result = await client.advancedSearchMetadata({
@@ -2473,6 +2551,7 @@ server.setRequestHandler('tools/call', async (request) => {
           excludeMailboxIds: coerceStringArray(excludeMailboxIds),
           after, before, limit: validLimit,
           ascending: coerceStrictBool(ascending, 'ascending') ?? false,
+          includeTrashSpam: coerceStrictBool(includeTrashSpam, 'includeTrashSpam') ?? false,
         });
         return {
           content: [
@@ -2689,7 +2768,8 @@ server.setRequestHandler('tools/call', async (request) => {
               'get_recent_emails', 'mark_email_read', 'pin_email', 'delete_email', 'move_email', 'archive_email',
               'get_email_attachments', 'download_attachment', 'advanced_search', 'advanced_search_metadata', 'get_thread', 'get_thread_metadata',
               'get_mailbox_stats', 'get_account_summary', 'bulk_mark_read', 'bulk_pin', 'bulk_move', 'bulk_delete',
-              'add_labels', 'remove_labels', 'bulk_add_labels', 'bulk_remove_labels', 'test_bulk_operations'
+              'add_labels', 'remove_labels', 'bulk_add_labels', 'bulk_remove_labels',
+              ...(testToolsEnabled() ? ['test_bulk_operations'] : []),
             ]
           },
           identity: {
@@ -2747,6 +2827,9 @@ server.setRequestHandler('tools/call', async (request) => {
       }
 
       case 'test_bulk_operations': {
+        if (!testToolsEnabled()) {
+          throw new ProtocolError(ProtocolErrorCode.MethodNotFound, `Unknown tool: ${name}`);
+        }
         const { limit = 3 } = args as any;
         const dryRun = coerceStrictBool((args as any).dryRun, 'dryRun') ?? true;
         if (!dryRun) requireConfirmation((args as any).confirm, 'execute bulk operations');
