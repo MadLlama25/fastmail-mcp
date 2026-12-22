@@ -20,7 +20,7 @@ import { lstatSync, realpathSync } from 'node:fs';
 export const server = new Server(
   {
     name: 'fastmail-mcp',
-    version: '1.16.0',
+    version: '1.17.0',
   },
   {
     capabilities: {
