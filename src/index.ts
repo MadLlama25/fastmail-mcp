@@ -14,7 +14,7 @@ import { buildToolDefinitions, dispatchToolCall } from './tools/index.js';
 import { pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
 
-export const SERVER_VERSION = '1.17.2';
+export const SERVER_VERSION = '1.17.3';
 
 export const server = new Server(
   {
