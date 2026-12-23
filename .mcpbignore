@@ -27,6 +27,7 @@
 /.mcp.json
 /.oxlintrc.json
 /tsconfig.json
+/tsconfig.test.json
 .env
 .env.*
 

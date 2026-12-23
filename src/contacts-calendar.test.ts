@@ -25,7 +25,7 @@ function makeClient(opts: { contactsPrimary?: boolean } = { contactsPrimary: tru
 }
 
 function stubMakeRequest(client: ContactsCalendarClient, response: any) {
-  return mock.method(client, 'makeRequest', async () => response);
+  return mock.method(client, 'makeRequest', async (_req: any) => response);
 }
 
 // ---------- createContact ----------
@@ -129,6 +129,7 @@ describe('updateContact', () => {
     await client.updateContact('C1', { emails: [{ address: 'new@example.com' }] });
 
     const setCall = makeReq.mock.calls.find((c: any) => c.arguments[0].methodCalls[0][0] === 'ContactCard/set');
+    assert.ok(setCall);
     const update = setCall.arguments[0].methodCalls[0][1].update.C1;
     assert.deepEqual(update, { emails: { e0: { address: 'new@example.com' } } });
   });
@@ -142,6 +143,7 @@ describe('updateContact', () => {
     });
     await client.updateContact('C1', { notes: 'x', expectState: 'state-42' });
     const setCall = makeReq.mock.calls.find((c: any) => c.arguments[0].methodCalls[0][0] === 'ContactCard/set');
+    assert.ok(setCall);
     assert.equal(setCall.arguments[0].methodCalls[0][1].ifInState, 'state-42');
   });
 
@@ -180,6 +182,7 @@ describe('updateContact', () => {
     await client.updateContact('C1', { emails: [], phones: [], addresses: [], notes: '' });
 
     const setCall = makeReq.mock.calls.find((c: any) => c.arguments[0].methodCalls[0][0] === 'ContactCard/set');
+    assert.ok(setCall);
     const update = setCall.arguments[0].methodCalls[0][1].update.C1;
     assert.deepEqual(update, { emails: null, phones: null, addresses: null, notes: null });
   });
@@ -195,6 +198,7 @@ describe('updateContact', () => {
     await client.updateContact('C1', { notes: 'kept', emails: undefined, phones: undefined });
 
     const setCall = makeReq.mock.calls.find((c: any) => c.arguments[0].methodCalls[0][0] === 'ContactCard/set');
+    assert.ok(setCall);
     const update = setCall.arguments[0].methodCalls[0][1].update.C1;
     assert.deepEqual(update, { notes: { n0: { note: 'kept' } } });
   });
@@ -228,7 +232,7 @@ describe('contacts reads use the contacts primary account', () => {
     }
 
     let call = 0;
-    const fallbackReq = mock.method(client, 'makeRequest', async () => {
+    const fallbackReq = mock.method(client, 'makeRequest', async (_req: any) => {
       call += 1;
       if (call === 1) throw new Error('JMAP error: unknownMethod');
       return { methodResponses: [['AddressBook/get', { list: [] }, 'addressbooks']] };

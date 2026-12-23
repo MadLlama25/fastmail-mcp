@@ -30,7 +30,7 @@ function makeClient(): JmapClient {
 }
 
 function stubMakeRequest(client: JmapClient, response: any) {
-  mock.method(client, 'makeRequest', async () => response);
+  mock.method(client, 'makeRequest', async (_req: any) => response);
 }
 
 // ---------- tests ----------
@@ -46,7 +46,7 @@ describe('Masked Email capability availability', () => {
         accounts: { other: { accountCapabilities: { [capability]: {} } } },
         primaryAccounts: { [capability]: 'other' },
       }));
-      const requests = mock.method(client, 'makeRequest', async () => { throw new Error('Unexpected write or ownership lookup'); });
+      const requests = mock.method(client, 'makeRequest', async (_req: any) => { throw new Error('Unexpected write or ownership lookup'); });
       await assert.rejects(client.createDraft({ from: 'mask@example.com', subject: 'Draft' }), /ownership lookup is unavailable/);
       await assert.rejects(client.sendEmail({ from: 'mask@example.com', to: ['recipient@example.com'], subject: 'Message', textBody: 'Body' }), /ownership lookup is unavailable/);
       assert.equal(requests.mock.callCount(), 0);
@@ -75,7 +75,7 @@ describe('createDraft', () => {
 
   // 2. Correct JMAP request structure
   it('sends correct JMAP request structure', async () => {
-    const makeReq = mock.method(client, 'makeRequest', async () => ({
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [
         ['Email/set', { created: { draft: { id: 'email-1' } } }, 'createDraft'],
       ],
@@ -183,7 +183,7 @@ describe('createDraft', () => {
     const altIdentity = { id: 'id-2', name: 'Alias User', email: 'alias@example.com', mayDelete: true };
     mock.method(client, 'getIdentities', async () => [IDENTITY, altIdentity]);
 
-    const makeReq = mock.method(client, 'makeRequest', async () => ({
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [
         ['Email/set', { created: { draft: { id: 'email-7' } } }, 'createDraft'],
       ],
@@ -211,7 +211,7 @@ describe('createDraft', () => {
     const wildcardIdentity = { id: 'id-wild', name: 'Wild User', email: '*@example.com', mayDelete: true };
     mock.method(client, 'getIdentities', async () => [wildcardIdentity]);
 
-    const makeReq = mock.method(client, 'makeRequest', async () => ({
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [
         ['Email/set', { created: { draft: { id: 'email-wild' } } }, 'createDraft'],
       ],
@@ -280,9 +280,9 @@ describe('createDraft', () => {
 
   // 9. Custom mailboxId used instead of auto-lookup
   it('uses provided mailboxId without looking up mailboxes', async () => {
-    const getMailboxes = client.getMailboxes as ReturnType<typeof mock.method>;
+    const getMailboxes = mock.method(client, 'getMailboxes', async () => [DRAFTS_MAILBOX]);
 
-    const makeReq = mock.method(client, 'makeRequest', async () => ({
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [
         ['Email/set', { created: { draft: { id: 'email-9' } } }, 'createDraft'],
       ],
@@ -299,7 +299,7 @@ describe('createDraft', () => {
 
   // 10. HTML body constructed correctly
   it('constructs HTML body parts correctly', async () => {
-    const makeReq = mock.method(client, 'makeRequest', async () => ({
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [
         ['Email/set', { created: { draft: { id: 'email-10' } } }, 'createDraft'],
       ],
@@ -367,7 +367,7 @@ describe('updateDraft', () => {
   });
 
   it('merges fields — preserves existing values for unspecified fields', async () => {
-    mock.method(client, 'makeRequest', async (req: any) => {
+    const makeReq = mock.method(client, 'makeRequest', async (req: any) => {
       if (req.methodCalls[0][1].destroy) {
         return { methodResponses: [['Email/set', { destroyed: ['draft-1'] }, 'removeOriginalDraft']] };
       }
@@ -380,7 +380,6 @@ describe('updateDraft', () => {
     await client.updateDraft('draft-1', { subject: 'Updated' });
 
     // The create call should keep existing to address
-    const makeReq = client.makeRequest as ReturnType<typeof mock.method>;
     const emailObj = makeReq.mock.calls[1].arguments[0].methodCalls[0][1].create.draft;
     assert.deepEqual(emailObj.to, [{ email: 'bob@example.com' }]);
     assert.equal(emailObj.subject, 'Updated');
@@ -388,7 +387,7 @@ describe('updateDraft', () => {
 
   it('rejects non-draft email', async () => {
     const nonDraft = { ...EXISTING_DRAFT, keywords: { $seen: true } };
-    mock.method(client, 'makeRequest', async () => ({
+    mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [['Email/get', { state: 'state-before', list: [nonDraft] }, 'getEmail']],
     }));
 
@@ -402,7 +401,7 @@ describe('updateDraft', () => {
   });
 
   it('throws when email not found', async () => {
-    mock.method(client, 'makeRequest', async () => ({
+    mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [['Email/get', { state: 'state-before', list: [] }, 'getEmail']],
     }));
 
@@ -661,7 +660,7 @@ describe('sendDraft', () => {
 
   it('rejects non-draft email', async () => {
     const nonDraft = { ...SENDABLE_DRAFT, keywords: { $seen: true } };
-    mock.method(client, 'makeRequest', async () => ({
+    mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [['Email/get', { list: [nonDraft] }, 'getEmail']],
     }));
 
@@ -676,7 +675,7 @@ describe('sendDraft', () => {
 
   it('rejects draft with no recipients', async () => {
     const noRecipients = { ...SENDABLE_DRAFT, to: [], cc: [], bcc: [] };
-    mock.method(client, 'makeRequest', async () => ({
+    mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [['Email/get', { list: [noRecipients] }, 'getEmail']],
     }));
 
@@ -690,7 +689,7 @@ describe('sendDraft', () => {
   });
 
   it('throws when email not found', async () => {
-    mock.method(client, 'makeRequest', async () => ({
+    mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [['Email/get', { list: [] }, 'getEmail']],
     }));
 
@@ -820,7 +819,7 @@ describe('searchEmails', () => {
   });
 
   it('excludeDrafts adds notKeyword $draft to the server-side filter', async () => {
-    const makeReq = mock.method(client, 'makeRequest', async () => ({
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [
         ['Email/query', { ids: [] }, 'query'],
         ['Email/get', { list: [] }, 'emails'],
@@ -833,7 +832,7 @@ describe('searchEmails', () => {
   });
 
   it('includes drafts by default (no notKeyword in the filter)', async () => {
-    const makeReq = mock.method(client, 'makeRequest', async () => ({
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [
         ['Email/query', { ids: [] }, 'query'],
         ['Email/get', { list: [] }, 'emails'],
@@ -1067,7 +1066,7 @@ describe('sendEmail replyTo', () => {
   });
 
   it('includes replyTo in JMAP emailObject when provided', async () => {
-    const makeReq = mock.method(client, 'makeRequest', async () => ({
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [
         ['Email/set', { created: { draft: { id: 'email-new' } } }, 'createEmail'],
         ['EmailSubmission/set', { created: { submission: { id: 'sub-1' } } }, 'submitEmail'],
@@ -1086,7 +1085,7 @@ describe('sendEmail replyTo', () => {
   });
 
   it('does NOT include replyTo when not provided', async () => {
-    const makeReq = mock.method(client, 'makeRequest', async () => ({
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [
         ['Email/set', { created: { draft: { id: 'email-new' } } }, 'createEmail'],
         ['EmailSubmission/set', { created: { submission: { id: 'sub-1' } } }, 'submitEmail'],
@@ -1118,7 +1117,7 @@ describe('sendEmail envelope recipients', () => {
   });
 
   it('includes to, cc, and bcc in envelope rcptTo', async () => {
-    const makeReq = mock.method(client, 'makeRequest', async () => ({
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [
         ['Email/set', { created: { draft: { id: 'email-new' } } }, 'createEmail'],
         ['EmailSubmission/set', { created: { submission: { id: 'sub-1' } } }, 'submitEmail'],
@@ -1142,7 +1141,7 @@ describe('sendEmail envelope recipients', () => {
   });
 
   it('works with only to recipients (no cc/bcc)', async () => {
-    const makeReq = mock.method(client, 'makeRequest', async () => ({
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [
         ['Email/set', { created: { draft: { id: 'email-new' } } }, 'createEmail'],
         ['EmailSubmission/set', { created: { submission: { id: 'sub-1' } } }, 'submitEmail'],
@@ -1172,7 +1171,7 @@ describe('createDraft replyTo', () => {
   });
 
   it('includes replyTo in created email object when provided', async () => {
-    const makeReq = mock.method(client, 'makeRequest', async () => ({
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [
         ['Email/set', { created: { draft: { id: 'email-draft' } } }, 'createDraft'],
       ],
@@ -1259,7 +1258,7 @@ describe('sendEmail wildcard identity', () => {
   });
 
   it('uses concrete from address in email and envelope, not wildcard literal', async () => {
-    const makeReq = mock.method(client, 'makeRequest', async () => ({
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [
         ['Email/set', { created: { draft: { id: 'email-new' } } }, 'createEmail'],
         ['EmailSubmission/set', { created: { submission: { id: 'sub-1' } } }, 'submitEmail'],
@@ -1468,7 +1467,7 @@ describe('sendEmail identity signature', () => {
 
     it(`createDraft uses the ${label} for sender and signatures`, async () => {
       mock.method(client, 'getIdentities', identities);
-      const makeReq = mock.method(client, 'makeRequest', async () => ({
+      const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
         methodResponses: [['Email/set', { created: { draft: { id: 'draft-1' } } }, 'createDraft']],
       }));
 
@@ -1479,7 +1478,7 @@ describe('sendEmail identity signature', () => {
   }
 
   function stubSend(c: JmapClient) {
-    return mock.method(c, 'makeRequest', async () => ({
+    return mock.method(c, 'makeRequest', async (_req: any) => ({
       methodResponses: [
         ['Email/set', { created: { draft: { id: 'email-new' } } }, 'createEmail'],
         ['EmailSubmission/set', { created: { submission: { id: 'sub-1' } } }, 'submitEmail'],
@@ -1582,7 +1581,7 @@ describe('createDraft identity signature', () => {
 
   it('leaves the draft body untouched by default', async () => {
     delete process.env.FASTMAIL_AUTO_SIGNATURE;
-    const makeReq = mock.method(client, 'makeRequest', async () => ({
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [['Email/set', { created: { draft: { id: 'draft-9' } } }, 'createDraft']],
     }));
 
@@ -1593,7 +1592,7 @@ describe('createDraft identity signature', () => {
   });
 
   it('signs a draft, so reply_email with send=false is signed too', async () => {
-    const makeReq = mock.method(client, 'makeRequest', async () => ({
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [['Email/set', { created: { draft: { id: 'draft-9' } } }, 'createDraft']],
     }));
 

@@ -92,6 +92,9 @@ jobs:
       - name: Build
         run: npm run build
 
+      - name: Typecheck (including tests)
+        run: npm run typecheck
+
       # Gate the release on the SAME checks CI enforces on the branch. build-mcpb
       # is a separate workflow, so GitHub does not cross-gate it on test.yml /
       # secret-scan.yml passing — without this a version bump could tag and
