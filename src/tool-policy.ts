@@ -176,7 +176,7 @@ export function applyToolPolicy<T extends ToolLike>(tool: T, confirmRequired: bo
     inputSchema: {
       ...annotated.inputSchema,
       properties: {
-        ...(annotated.inputSchema?.properties ?? {}),
+        ...annotated.inputSchema?.properties,
         ...confirmProperty,
       },
     },

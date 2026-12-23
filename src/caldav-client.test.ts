@@ -17,7 +17,6 @@ import {
   normalizeMasterVEventFirst,
   toICalUTC,
   foldICalLine,
-  detectLineEnding,
   replaceICalProperty,
   removeAllICalProperties,
   removeOrphanedVTimezones,

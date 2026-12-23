@@ -1701,7 +1701,7 @@ server.setRequestHandler('tools/call', async (request) => {
         }
         const mailboxes = await client.getMailboxes(options);
         const returnedIds = new Set(mailboxes.map((mb: any) => mb.id));
-        const needLayout = mailboxes.length > 0 && mailboxes.some((mb: any) =>
+        const needLayout = mailboxes.some((mb: any) =>
           !('name' in mb) || !('parentId' in mb) || (mb.parentId != null && !returnedIds.has(mb.parentId)),
         );
         const pathById = buildMailboxPathMap(needLayout ? await client.getMailboxes({ properties: ['id', 'name', 'parentId'] }) : mailboxes);

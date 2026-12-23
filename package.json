@@ -7,11 +7,17 @@
   "bin": {
     "fastmail-mcp": "dist/index.js"
   },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "build": "tsc",
     "dev": "tsx src/index.ts",
     "start": "node dist/index.js",
     "prepare": "npm run build",
+    "lint": "oxlint --type-aware --deny-warnings",
     "test": "tsx --test src/*.test.ts",
     "scan:secrets": "node scripts/scan-secrets.mjs --all",
     "scan:secrets:history": "node scripts/scan-secrets.mjs --history"
@@ -35,6 +41,8 @@
   "devDependencies": {
     "@modelcontextprotocol/client": "^2.6.0",
     "@types/node": "^22.20.8",
+    "oxlint": "^1.99.0",
+    "oxlint-tsgolint": "^7.1.2000",
     "tsx": "^4.23.16",
     "typescript": "^7.1.2"
   }
