@@ -343,11 +343,16 @@ The URL must be HTTPS. Note: Fastmail Files ignores the WebDAV `If-None-Match` p
 
 Draft authoring and sending accept an explicit `from` address that matches a
 sending identity (including wildcard identities), or an owned Fastmail Masked
-Email address in the `enabled` or `disabled` state. Mask ownership is verified
-with [Fastmail's Masked Email API](https://www.fastmail.com/dev/#masked-email-api)
-on the mail account; received-message headers alone are not proof of ownership.
-If this API is unavailable or ownership cannot be verified, the operation fails
-before writing mail. Ordinary sending identities do not require this capability.
+Email address in the `enabled` or `disabled` state. `enabled` masks receive mail
+normally; `disabled` masks still allow outgoing mail while incoming mail is
+routed to Trash. `pending` and `deleted` masks are rejected. Mask ownership and
+state are verified with [Fastmail's Masked Email API](https://www.fastmail.com/dev/#masked-email-api)
+on the mail account for every authoring or send operation, even when a matching
+or wildcard sending identity already exists; received-message headers alone are
+not proof of ownership. If this API is unavailable, errors, or the token lacks
+the Masked Email scope, an existing matching sending identity is still accepted;
+a sender that is not a verified identity is rejected. Malformed ownership
+responses fail closed.
 
 `create_draft`, `edit_draft`, and `reply_email` with `send=false` do not create
 sending identities. Editing a reply draft preserves its `In-Reply-To` and
@@ -357,11 +362,13 @@ On an explicit send (`send_email`, `send_draft`, or `reply_email` with `send=tru
 which is the default), an owned mask without a matching identity first gets a
 persistent sending identity through standard JMAP `Identity/set`. This identity
 uses the masked address and an empty display name; it does not copy the primary
-identity's name, reply-to address, Bcc, or signatures. Later sends reuse it through
-`Identity/get`. The server must permit identity creation: a denial or missing
-returned identity ID stops before mail creation or submission. If a later send
-step fails, the newly created identity may remain for reuse. No mask is created,
-enabled, disabled, or deleted by these tools.
+identity's name, reply-to address, Bcc, or signatures. Later sends reuse it
+through `Identity/get` after rechecking the current mask state, so a mask that
+has since become `deleted` or `pending` is rejected before writing mail. The
+server must permit identity creation: a denial or missing returned identity ID
+stops before mail creation or submission. If a later send step fails, the newly
+created identity may remain for reuse. No mask is created, enabled, disabled, or
+deleted by these tools.
 
 ### Email attachments on send
 

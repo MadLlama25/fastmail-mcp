@@ -771,6 +771,58 @@ export class JmapClient {
     return identities.find((id: any) => id.mayDelete === false) || identities[0];
   }
 
+  /**
+   * Look up whether an address is a Masked Email in an allowed state.
+   * Missing capability/API errors return `unavailable` so existing ordinary
+   * identities keep working; malformed responses are rejected.
+   */
+  private async lookupMaskedEmail(address: string): Promise<
+    | { status: 'allowed' }
+    | { status: 'blocked'; state: string }
+    | { status: 'not-found' }
+    | { status: 'unavailable' }
+  > {
+    let session: JmapSession;
+    try {
+      session = await this.getSession();
+    } catch {
+      return { status: 'unavailable' };
+    }
+    if (!session.capabilities?.[MASKED_EMAIL_CAPABILITY]
+      || !session.accounts?.[session.accountId]?.accountCapabilities?.[MASKED_EMAIL_CAPABILITY]) {
+      return { status: 'unavailable' };
+    }
+    let response: JmapResponse;
+    try {
+      response = await this.makeRequest({
+        using: ['urn:ietf:params:jmap:core', MASKED_EMAIL_CAPABILITY],
+        methodCalls: [['MaskedEmail/get', { accountId: session.accountId }, 'maskedEmails']],
+      });
+    } catch {
+      return { status: 'unavailable' };
+    }
+    const entry = response?.methodResponses?.[0];
+    if (!Array.isArray(entry) || entry.length < 2 || typeof entry[0] !== 'string') {
+      throw new Error('Could not verify Masked Email ownership: invalid MaskedEmail/get response');
+    }
+    const [method, result] = entry;
+    if (method === 'error') return { status: 'unavailable' };
+    if (method !== 'MaskedEmail/get'
+      || result?.accountId !== session.accountId || !Array.isArray(result.list)) {
+      throw new Error('Could not verify Masked Email ownership: invalid MaskedEmail/get response');
+    }
+    const matches = result.list.filter((mask: any) =>
+      typeof mask?.email === 'string' && mask.email.toLowerCase() === address.toLowerCase());
+    if (matches.length === 0) return { status: 'not-found' };
+    // If duplicates ever exist, reject when any record for the address is not
+    // in an allowed state rather than letting list order decide.
+    const blocked = matches.find((mask: any) => mask?.state !== 'enabled' && mask?.state !== 'disabled');
+    if (blocked) {
+      return { status: 'blocked', state: typeof blocked.state === 'string' ? blocked.state : 'unknown' };
+    }
+    return { status: 'allowed' };
+  }
+
   /** Verify authorship without treating received headers as proof of ownership. */
   private async resolveSender(from?: string): Promise<{
     from: { email: string; name?: string };
@@ -783,6 +835,17 @@ export class JmapClient {
       ? identities.find(id => id.email.toLowerCase() === from.toLowerCase())
         || identities.find(id => matchesIdentity(id.email, from))
       : identities.find(id => id.mayDelete === false) || identities[0];
+    const effectiveFrom = from || identity?.email;
+    const maskLookup = effectiveFrom
+      ? await this.lookupMaskedEmail(effectiveFrom)
+      : { status: 'unavailable' as const };
+
+    if (maskLookup.status === 'blocked') {
+      const reason = maskLookup.state === 'deleted' || maskLookup.state === 'pending'
+        ? maskLookup.state
+        : 'in an unsupported state';
+      throw new Error(`Masked Email address is ${reason} and cannot be used for sending or editing. Choose a verified identity or an owned Masked Email address in the enabled or disabled state.`);
+    }
     if (identity) {
       return {
         from: { name: identity.name, email: from || identity.email },
@@ -793,29 +856,17 @@ export class JmapClient {
         } : undefined,
       };
     }
-
-    const session = await this.getSession();
-    if (!session.capabilities[MASKED_EMAIL_CAPABILITY]
-      || !session.accounts?.[session.accountId]?.accountCapabilities?.[MASKED_EMAIL_CAPABILITY]) {
-      throw new Error('From address is not verified for sending. Masked Email ownership lookup is unavailable; choose one of your verified identities.');
+    if (maskLookup.status === 'allowed') {
+      if (!from) {
+        throw new Error('From address is not verified for sending. Choose a verified identity or an owned Masked Email address in the enabled or disabled state.');
+      }
+      // A mask has no display name; never expose the primary identity's name here.
+      return { from: { email: from } };
     }
-    const response = await this.makeRequest({
-      using: ['urn:ietf:params:jmap:core', MASKED_EMAIL_CAPABILITY],
-      methodCalls: [['MaskedEmail/get', { accountId: session.accountId }, 'maskedEmails']],
-    });
-    const result = this.getMethodResult(response, 0);
-    if (response.methodResponses[0][0] !== 'MaskedEmail/get'
-      || result?.accountId !== session.accountId || !Array.isArray(result.list)) {
-      throw new Error('Could not verify Masked Email ownership: invalid MaskedEmail/get response');
+    if (maskLookup.status === 'not-found') {
+      throw new Error('From address is not verified for sending. Choose a verified identity or an owned Masked Email address in the enabled or disabled state.');
     }
-    const ownedMask = result.list.find((mask: any) =>
-      typeof mask?.email === 'string' && mask.email.toLowerCase() === from!.toLowerCase()
-      && (mask.state === 'enabled' || mask.state === 'disabled'));
-    if (!ownedMask) {
-      throw new Error('From address is not verified for sending. Choose a verified identity or an owned, active Masked Email address.');
-    }
-    // A mask has no display name; never expose the primary identity's name here.
-    return { from: { email: from! } };
+    throw new Error('From address is not verified for sending. Masked Email ownership lookup is unavailable; choose one of your verified identities.');
   }
 
   private async createMaskedSendingIdentity(from: string): Promise<string> {

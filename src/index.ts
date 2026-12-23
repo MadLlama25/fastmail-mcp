@@ -379,7 +379,7 @@ function buildToolDefinitions(): any[] {
       },
       {
         name: 'send_email',
-        description: 'Send an email. An owned, active Masked Email from address without a matching sending identity creates a persistent sending identity before submission.' + signatureNote,
+        description: 'Send an email. An owned Masked Email from address (not pending or deleted) without a matching sending identity creates a persistent sending identity before submission; existing identities are rechecked against the mask state.' + signatureNote,
         inputSchema: {
           type: 'object',
           properties: {
@@ -402,7 +402,7 @@ function buildToolDefinitions(): any[] {
             },
             from: {
               type: 'string',
-              description: 'Verified identity or owned, active Masked Email address (optional, defaults to account primary email)',
+              description: 'Verified identity or owned Masked Email address that is not pending or deleted (optional, defaults to account primary email)',
             },
             mailboxId: {
               type: 'string',
@@ -456,7 +456,7 @@ function buildToolDefinitions(): any[] {
       },
       {
         name: 'reply_email',
-        description: 'Reply to an existing email with proper threading headers (In-Reply-To, References). Automatically fetches the original email to build the reply chain. By default sends immediately; set send=false to save as a draft instead. Sending from an owned, active Masked Email may create a persistent sending identity; saving a draft does not.' + signatureNote,
+        description: 'Reply to an existing email with proper threading headers (In-Reply-To, References). Automatically fetches the original email to build the reply chain. By default sends immediately; set send=false to save as a draft instead. Sending from an owned Masked Email (not pending or deleted) may create a persistent sending identity; saving a draft does not.' + signatureNote,
         inputSchema: {
           type: 'object',
           properties: {
@@ -481,7 +481,7 @@ function buildToolDefinitions(): any[] {
             },
             from: {
               type: 'string',
-              description: 'Verified identity or owned, active Masked Email address (optional, defaults to account primary email)',
+              description: 'Verified identity or owned Masked Email address that is not pending or deleted (optional, defaults to account primary email)',
             },
             textBody: {
               type: 'string',
@@ -542,7 +542,7 @@ function buildToolDefinitions(): any[] {
             },
             from: {
               type: 'string',
-              description: 'Verified identity or owned, active Masked Email address (optional, defaults to account primary email)',
+              description: 'Verified identity or owned Masked Email address that is not pending or deleted (optional, defaults to account primary email)',
             },
             mailboxId: {
               type: 'string',
@@ -620,7 +620,7 @@ function buildToolDefinitions(): any[] {
             },
             from: {
               type: 'string',
-              description: 'Updated verified identity or owned, active Masked Email address (optional)',
+              description: 'Updated verified identity or owned Masked Email address that is not pending or deleted (optional)',
             },
             subject: {
               type: 'string',
@@ -660,7 +660,7 @@ function buildToolDefinitions(): any[] {
       },
       {
         name: 'send_draft',
-        description: 'Send an existing draft email. The draft must have recipients (to/cc/bcc) and a from address. An owned, active Masked Email from address without a matching sending identity creates a persistent sending identity before submission. After sending, the email is moved to the Sent folder and the draft keyword is removed. If that cleanup cannot be confirmed, the tool returns a warning with the message ID — do not resend it.',
+        description: 'Send an existing draft email. The draft must have recipients (to/cc/bcc) and a from address. An owned Masked Email from address (not pending or deleted) without a matching sending identity creates a persistent sending identity before submission; existing identities are rechecked against the mask state. After sending, the email is moved to the Sent folder and the draft keyword is removed. If that cleanup cannot be confirmed, the tool returns a warning with the message ID — do not resend it.',
         inputSchema: {
           type: 'object',
           properties: {
