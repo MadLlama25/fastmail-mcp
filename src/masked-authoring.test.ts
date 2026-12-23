@@ -20,6 +20,8 @@ describe('masked authoring through MCP tools', () => {
   let calls: any[];
   let masks: any;
   let maskError: boolean;
+  let maskAccountId: string;
+  let maskMethod: string;
   let identities: any[];
   let identityError: 'denied' | 'missingId' | undefined;
   let nextId: number;
@@ -84,7 +86,7 @@ describe('masked authoring through MCP tools', () => {
           ] }, id]); break;
           case 'MaskedEmail/get': methodResponses.push(maskError
             ? ['error', { type: 'forbidden' }, id]
-            : [method, { accountId: 'account', list: masks }, id]); break;
+            : [maskMethod, { accountId: maskAccountId, list: masks }, id]); break;
           case 'Email/get': methodResponses.push([method, {
             state: 'fixture-state',
             list: args.ids.filter((emailId: string) => emails.has(emailId)).map((emailId: string) => {
@@ -146,6 +148,8 @@ describe('masked authoring through MCP tools', () => {
     calls = [];
     masks = [{ id: 'mask', email: MASK, state: 'enabled' }];
     maskError = false;
+    maskAccountId = 'account';
+    maskMethod = 'MaskedEmail/get';
     identities = [IDENTITY];
     identityError = undefined;
     nextId = 0;
@@ -234,7 +238,10 @@ describe('masked authoring through MCP tools', () => {
     await client.callTool({ name: 'edit_draft', arguments: { emailId: 'draft-1', subject: 'Request' } });
     assert.deepEqual(emails.get('draft-2').inReplyTo, ['original@example.com']);
     assert.deepEqual(emails.get('draft-2').references, ['ancestor@example.com', 'original@example.com']);
-    assert.equal(calls.some(call => call.method === 'MaskedEmail/get'), false);
+    // The account advertises Masked Email, so matched identities are rechecked
+    // and then accepted as ordinary identities when they are not in the mask list.
+    assert.equal(calls.filter(call => call.method === 'MaskedEmail/get').length, 2);
+    assert.equal(calls.some(call => call.method === 'Identity/set'), false);
   });
 
   it('allows an owned disabled mask and an explicit switch to it when editing', async () => {
@@ -245,6 +252,106 @@ describe('masked authoring through MCP tools', () => {
     assert.deepEqual(draft.from, [{ email: MASK }]);
     assert.equal(draft.bodyValues[draft.textBody[0].partId].value, 'Updated body');
   });
+
+  it('revalidates and allows a saved sending identity for a disabled mask', async () => {
+    masks[0].state = 'disabled';
+    identities.push({ id: 'masked-identity', email: MASK, name: 'Masked Sender' });
+    await client.callTool({ name: 'send_email', arguments: {
+      from: MASK, to: ['recipient@example.com'], subject: 'Request', textBody: 'Message',
+    } });
+    assert.equal(calls.filter(call => call.method === 'MaskedEmail/get').length, 1);
+    assert.equal(calls.some(call => call.method === 'Identity/set'), false);
+    const submission = calls.find(call => call.method === 'EmailSubmission/set');
+    assert.equal(submission.args.create.submission.identityId, 'masked-identity');
+  });
+
+  it('allows an ordinary identity absent from the mask list to send', async () => {
+    await client.callTool({ name: 'send_email', arguments: {
+      from: IDENTITY.email, to: ['recipient@example.com'], subject: 'Request', textBody: 'Message',
+    } });
+    assert.equal(calls.filter(call => call.method === 'MaskedEmail/get').length, 1);
+    assert.equal(calls.some(call => call.method === 'Identity/set'), false);
+    const submission = calls.find(call => call.method === 'EmailSubmission/set');
+    assert.equal(submission.args.create.submission.identityId, 'identity');
+  });
+
+  it('allows a matched identity when the Masked Email lookup fails', async () => {
+    maskError = true;
+    identities.push({ id: 'masked-identity', email: MASK, name: 'Masked Sender' });
+    await client.callTool({ name: 'send_email', arguments: {
+      from: MASK, to: ['recipient@example.com'], subject: 'Request', textBody: 'Message',
+    } });
+    assert.equal(calls.some(call => call.method === 'MaskedEmail/get'), true);
+    assert.equal(calls.some(call => call.method === 'Identity/set'), false);
+    const submission = calls.find(call => call.method === 'EmailSubmission/set');
+    assert.equal(submission.args.create.submission.identityId, 'masked-identity');
+  });
+
+  for (const [state, pattern] of [
+    ['deleted', /deleted/i],
+    ['pending', /pending/i],
+    ['quarantined', /unsupported state/i],
+  ] as const) {
+    it(`rejects a saved sending identity when the mask becomes ${state}`, async () => {
+      masks[0].state = state;
+      identities.push({ id: 'masked-identity', email: MASK, name: 'Masked Sender' });
+      emails.set('existing', {
+        id: 'existing', keywords: { $draft: true }, from: [{ email: MASK }],
+        to: [{ email: 'recipient@example.com' }], subject: 'Keep',
+        mailboxIds: { drafts: true }, textBody: [{ partId: 'text', type: 'text/plain' }],
+        bodyValues: { text: { value: 'Keep' } },
+      });
+      const attempts = [
+        () => client.callTool({ name: 'send_email', arguments: {
+          from: MASK, to: ['recipient@example.com'], subject: 'Request', textBody: 'Message',
+        } }),
+        () => client.callTool({ name: 'reply_email', arguments: {
+          from: MASK, originalEmailId: 'original', textBody: 'Message', send: true,
+        } }),
+        () => client.callTool({ name: 'send_draft', arguments: { emailId: 'existing' } }),
+        () => client.callTool({ name: 'create_draft', arguments: { from: MASK, subject: 'Draft' } }),
+        () => client.callTool({ name: 'edit_draft', arguments: { emailId: 'existing', subject: 'Changed' } }),
+      ];
+      for (const attempt of attempts) {
+        await assert.rejects(attempt(), pattern);
+      }
+      assert.equal(calls.some(call => call.method === 'MaskedEmail/get'), true);
+      assert.equal(calls.some(call => ['Email/set', 'EmailSubmission/set', 'Identity/set'].includes(call.method)), false);
+      assert.equal(emails.get('existing').subject, 'Keep');
+    });
+  }
+
+  it('rejects a wildcard identity when its effective address is a deleted mask', async () => {
+    masks[0].state = 'deleted';
+    identities.push({ id: 'wildcard', email: '*@example.com', name: 'Wildcard' });
+    await assert.rejects(client.callTool({ name: 'send_email', arguments: {
+      from: MASK, to: ['recipient@example.com'], subject: 'Request', textBody: 'Message',
+    } }), /deleted/i);
+    assert.equal(calls.some(call => ['Email/set', 'EmailSubmission/set', 'Identity/set'].includes(call.method)), false);
+  });
+
+  it('rejects a default identity when it is a deleted mask', async () => {
+    masks[0].state = 'deleted';
+    identities = [{ id: 'masked-identity', email: MASK, name: 'Masked Sender', mayDelete: false }];
+    await assert.rejects(client.callTool({ name: 'send_email', arguments: {
+      to: ['recipient@example.com'], subject: 'Request', textBody: 'Message',
+    } }), /deleted/i);
+    assert.equal(calls.some(call => ['Email/set', 'EmailSubmission/set', 'Identity/set'].includes(call.method)), false);
+  });
+
+  for (const [label, configure] of [
+    ['accountId', () => { maskAccountId = 'other-account'; }],
+    ['method tag', () => { maskMethod = 'MaskedEmail/other'; }],
+  ] as const) {
+    it(`rejects a MaskedEmail/get response with the wrong ${label} even for a saved identity`, async () => {
+      configure();
+      identities.push({ id: 'masked-identity', email: MASK, name: 'Masked Sender' });
+      await assert.rejects(client.callTool({ name: 'send_email', arguments: {
+        from: MASK, to: ['recipient@example.com'], subject: 'Request', textBody: 'Message',
+      } }), /invalid MaskedEmail\/get response/);
+      assert.equal(calls.some(call => ['Email/set', 'EmailSubmission/set', 'Identity/set'].includes(call.method)), false);
+    });
+  }
 
   for (const failure of ['unowned', 'deleted', 'pending', 'unavailable', 'malformed']) {
     it(`rejects ${failure} mask ownership before creating or replacing mail`, async () => {
@@ -284,6 +391,8 @@ describe('masked authoring through MCP tools', () => {
       assert.equal(creation.length, 1);
       assert.equal(creation[0].args.accountId, 'account');
       assert.deepEqual(creation[0].args.create.maskedSender, { email: MASK, name: '' });
+      // The second send revalidates the saved identity against the mask list.
+      assert.equal(calls.filter(call => call.method === 'MaskedEmail/get').length, 2);
       for (const call of calls.filter(call => call.method === 'EmailSubmission/set')) {
         assert.equal(call.args.create.submission.identityId, 'masked-identity');
         assert.equal(call.args.create.submission.envelope.mailFrom.email, MASK);
