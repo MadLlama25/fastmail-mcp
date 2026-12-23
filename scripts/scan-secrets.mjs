@@ -54,7 +54,7 @@ const RULES = [
   { name: 'Basic auth credential', re: /Basic\s+[A-Za-z0-9+/=]{16,}/g },
   {
     name: 'hardcoded secret assignment',
-    re: /\b(?:api[_-]?key|secret|password|passwd|token)\b\s*[:=]\s*["'`][A-Za-z0-9_\-]{16,}["'`]/gi,
+    re: /\b(?:api[_-]?key|secret|password|passwd|token)\b\s*[:=]\s*["'`][A-Za-z0-9_-]{16,}["'`]/gi,
     // skip env refs / obvious placeholders
     skip: (m) => /\$\{|process\.env|your-|REDACTED|example|placeholder|x{6,}|0{6,}|changeme|<[^>]+>/i.test(m),
   },
@@ -230,6 +230,7 @@ if (!historyMode) {
     if (IGNORE.some((re) => re.test(file))) continue;
     let text;
     try { text = readFileSync(file, 'utf8'); } catch { continue; }
+    // eslint-disable-next-line no-control-regex
     if (/\x00/.test(text)) continue; // skip binary files
     scanText(text, file, findings);
   }

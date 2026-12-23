@@ -469,7 +469,7 @@ export class JmapClient {
     return data as JmapResponse;
   }
 
-  protected findMailboxByRoleOrName(mailboxes: any[], role: string, nameFallback?: string): any | undefined {
+  protected findMailboxByRoleOrName(mailboxes: any[], role: string, nameFallback?: string): any {
     return mailboxes.find(mb => mb.role === role) ||
            (nameFallback ? mailboxes.find(mb => mb.name.toLowerCase().includes(nameFallback)) : undefined);
   }
@@ -1301,12 +1301,6 @@ export class JmapClient {
     // actual MIME type — not mere presence in a list — or we'd read the text value into
     // the html slot and synthesise a phantom text/html part on recreate.
     const bodyValues = existingEmail.bodyValues || {};
-    const bodyValueForType = (parts: any[] | undefined, mimeType: string): string | undefined => {
-      const part = parts?.find((p: any) => p.type === mimeType && p.partId != null && bodyValues[p.partId]);
-      return part ? bodyValues[part.partId].value : undefined;
-    };
-    const existingTextValue = bodyValueForType(existingEmail.textBody, 'text/plain');
-    const existingHtmlValue = bodyValueForType(existingEmail.htmlBody, 'text/html');
 
     // Merge: updates override existing values
     const mergedSubject = updates.subject !== undefined ? updates.subject : (existingEmail.subject || '');
@@ -1321,7 +1315,7 @@ export class JmapClient {
       mailboxIds: existingEmail.mailboxIds,
       // Keep every existing keyword; editing the subject should not clear
       // $flagged/$seen/custom labels. The replacement is still a draft.
-      keywords: { ...(existingEmail.keywords || {}), $draft: true },
+      keywords: { ...existingEmail.keywords, $draft: true },
       from: [sender.from],
       to: mergedTo,
       cc: mergedCc,
@@ -2581,7 +2575,7 @@ export class JmapClient {
       if (email && email.threadId) {
         actualThreadId = email.threadId;
       }
-    } catch (error) {
+    } catch {
       // If email lookup fails, assume threadId is correct
     }
 
@@ -2641,7 +2635,7 @@ export class JmapClient {
       if (email && email.threadId) {
         actualThreadId = email.threadId;
       }
-    } catch (error) {
+    } catch {
       // If email lookup fails, assume threadId is correct
     }
 

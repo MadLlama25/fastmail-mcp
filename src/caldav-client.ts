@@ -89,7 +89,7 @@ export function normalizeTimeZone(value: string): string {
   } catch {
     throw new Error(`Invalid timeZone: ${value}. Expected an IANA name like Europe/London`);
   }
-  if (!/^[A-Za-z][A-Za-z0-9_+\-\/]*$/.test(tz)) {
+  if (!/^[A-Za-z][A-Za-z0-9_+/-]*$/.test(tz)) {
     throw new Error(`Invalid timeZone: ${value}. Expected an IANA name like Europe/London`);
   }
   return tz;
@@ -867,6 +867,7 @@ export function escapeICalText(value: string): string {
     .replace(/\r\n?/g, '\n')
     // Strip remaining control characters (HTAB is legal in iCal TEXT; LF is
     // escaped below).
+    // eslint-disable-next-line no-control-regex
     .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
     .replace(/\\/g, '\\\\')
     .replace(/;/g, '\\;')
@@ -889,6 +890,7 @@ export function validateAndFormatICalDate(value: string, fieldName: string): str
   if (typeof value !== 'string') {
     throw new Error(`${fieldName} must be a string`);
   }
+  // eslint-disable-next-line no-control-regex
   if (/[\x00-\x1F\x7F]/.test(value)) {
     throw new Error(`${fieldName} contains control characters`);
   }
@@ -979,6 +981,7 @@ export function quoteParamValue(value: string): string {
   // SP/HTAB).
   let cleaned = value
     .replace(/[\r\n]+/g, ' ')
+    // eslint-disable-next-line no-control-regex
     .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, ' ');
   // Replace literal double quotes with single quotes
   cleaned = cleaned.replace(/"/g, "'");
@@ -1009,6 +1012,7 @@ function formatDateTimeProperty(
   if (typeof value !== 'string') {
     throw new Error(`${propName} must be a string`);
   }
+  // eslint-disable-next-line no-control-regex
   if (/[\x00-\x1F\x7F]/.test(value)) {
     throw new Error(`${propName} contains control characters`);
   }
@@ -1064,7 +1068,7 @@ function formatDateTimeProperty(
  * Check if a raw iCal property line represents a date-only value (VALUE=DATE).
  */
 function isDateOnlyProperty(rawLine: string): boolean {
-  return /;VALUE=DATE[;:]/.test(rawLine) || /;VALUE=DATE$/.test(rawLine);
+  return /;VALUE=DATE[;:]/.test(rawLine) || rawLine.endsWith(';VALUE=DATE');
 }
 
 /**
@@ -1238,7 +1242,7 @@ export class CalDAVCalendarClient {
       .filter(c => c.displayName !== 'DEFAULT_TASK_CALENDAR_NAME')
       .map(c => ({
         id: c.url || '',
-        displayName: String(c.displayName || 'Unnamed'),
+        displayName: typeof c.displayName === 'string' && c.displayName ? c.displayName : 'Unnamed',
         url: c.url || '',
         description: c.description || undefined,
         color: (c as any).calendarColor || undefined,

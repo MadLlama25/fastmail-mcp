@@ -25,10 +25,12 @@
 /.gitignore
 /.mcpbignore
 /.mcp.json
+/.oxlintrc.json
 /tsconfig.json
 .env
 .env.*
 
 # Dev docs / meta
+/AGENTS.md
 /CLAUDE.md
 /.secret-scan-local.txt.example

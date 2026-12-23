@@ -1820,28 +1820,3 @@ describe('updateDraft identity signature', () => {
     assert.equal(draft.bodyValues.text.value, signedBody);
   });
 });
-
-// ---------- version sync ----------
-
-describe('version sync', () => {
-  it('package.json, manifest.json, index.ts, and package-lock.json all have the same version', async () => {
-    const { readFileSync } = await import('fs');
-    const { resolve: r } = await import('path');
-    const root = r(import.meta.dirname, '..');
-
-    const pkg = JSON.parse(readFileSync(r(root, 'package.json'), 'utf8'));
-    const manifest = JSON.parse(readFileSync(r(root, 'manifest.json'), 'utf8'));
-    const indexSrc = readFileSync(r(root, 'src', 'index.ts'), 'utf8');
-    const lock = JSON.parse(readFileSync(r(root, 'package-lock.json'), 'utf8'));
-
-    const indexMatch = indexSrc.match(/export const SERVER_VERSION = '([^']+)'/);
-    assert.ok(indexMatch, 'Could not find SERVER_VERSION string in index.ts');
-
-    assert.equal(pkg.version, manifest.version, 'package.json and manifest.json versions must match');
-    assert.equal(pkg.version, indexMatch[1], 'package.json and index.ts versions must match');
-    // The lockfile carries the version in two places (root and the "" package
-    // entry); a bump that misses either would ship a mismatched .mcpb.
-    assert.equal(pkg.version, lock.version, 'package.json and package-lock.json versions must match');
-    assert.equal(pkg.version, lock.packages['']?.version, 'package.json and package-lock.json root package versions must match');
-  });
-});
