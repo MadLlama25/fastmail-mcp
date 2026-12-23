@@ -426,11 +426,16 @@ describe('masked authoring through MCP tools', () => {
   for (const failure of ['missingBody', 'missingAttachment', 'missingSentMailbox']) {
     it(`does not create a sending identity for an invalid send: ${failure}`, async () => {
       hasSentMailbox = failure !== 'missingSentMailbox';
-      await assert.rejects(client.callTool({ name: 'send_email', arguments: {
+      const call = client.callTool({ name: 'send_email', arguments: {
         from: MASK, to: ['recipient@example.com'], subject: 'Request',
         ...(failure !== 'missingBody' && { textBody: 'Body' }),
         ...(failure === 'missingAttachment' && { attachments: [{ localPath: 'missing-synthetic-attachment.txt' }] }),
-      } }), failure === 'missingAttachment' ? /Attachment file not found/ : undefined);
+      } });
+      if (failure === 'missingAttachment') {
+        await assert.rejects(call, /Attachment file not found/);
+      } else {
+        await assert.rejects(call);
+      }
       assert.equal(calls.some(call => ['Identity/set', 'Email/set', 'EmailSubmission/set'].includes(call.method)), false);
     });
   }

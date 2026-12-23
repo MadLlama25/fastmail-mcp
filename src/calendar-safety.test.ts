@@ -30,8 +30,8 @@ function makeDupClient() {
     ]),
     fetchCalendarObjects: mock.fn(async ({ calendar }: any) =>
       calendar.url === '/cal/personal/' ? [personal] : [shared]),
-    updateCalendarObject: mock.fn(async () => ({})),
-    deleteCalendarObject: mock.fn(async () => ({})),
+    updateCalendarObject: mock.fn(async (_args: any) => ({})),
+    deleteCalendarObject: mock.fn(async (_args: any) => ({})),
   };
   (client as any).client = dav;
   return { client, dav, personal, shared };
@@ -83,7 +83,7 @@ describe('recurring event deletion', () => {
       login: mock.fn(async () => {}),
       fetchCalendars: mock.fn(async () => [{ displayName: 'Personal', url: '/cal/personal/' }]),
       fetchCalendarObjects: mock.fn(async () => [obj]),
-      deleteCalendarObject: mock.fn(async () => ({})),
+      deleteCalendarObject: mock.fn(async (_args: any) => ({})),
     };
     (client as any).client = dav;
     return { client, dav };

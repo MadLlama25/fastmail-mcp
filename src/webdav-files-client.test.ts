@@ -71,7 +71,7 @@ describe('WebDAVFilesClient.uploadBuffer', () => {
       password: 'app-password',
     });
     const dav = {
-      createObject: mock.fn(async () => new Response(null, { status: 201, statusText: 'Created' })),
+      createObject: mock.fn(async (_args: any) => new Response(null, { status: 201, statusText: 'Created' })),
       // PROPFIND existence pre-check → absent; MKCOL → created.
       davRequest: mock.fn(async ({ init }: any) => [{ status: init.method === 'PROPFIND' ? 404 : 201 }]),
     };

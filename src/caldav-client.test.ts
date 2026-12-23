@@ -82,6 +82,7 @@ describe('extractVEvent', () => {
     ].join('\n');
 
     const vevent = extractVEvent(ical);
+    assert.ok(vevent);
     assert.ok(vevent.includes('SUMMARY:Test Event'));
     assert.ok(vevent.includes('DTSTART;TZID=Europe/Rome:20260320T083000'));
     assert.ok(!vevent.includes('VTIMEZONE'));
@@ -111,6 +112,7 @@ describe('extractVEvent', () => {
     ].join('\n');
 
     const vevent = extractVEvent(ical);
+    assert.ok(vevent);
     // Should only have the VEVENT DTSTART, not the VTIMEZONE one
     const dtstartMatches = vevent.match(/DTSTART/g);
     assert.equal(dtstartMatches?.length, 1);
@@ -460,7 +462,7 @@ describe('CalDAVCalendarClient.getCalendarEvents', () => {
       fetchCalendars: mock.fn(async () => [
         { displayName: 'Personal', url: '/cal/personal/' },
       ]),
-      fetchCalendarObjects: mock.fn(async () => calendarObjects),
+      fetchCalendarObjects: mock.fn(async (_args: any) => calendarObjects),
     };
     (client as any).client = mockDAVClient;
     return { client, mockDAVClient };
@@ -632,9 +634,9 @@ describe('CalDAVCalendarClient.updateCalendarEvent', () => {
       fetchCalendars: mock.fn(async () => [
         { displayName: 'Personal', url: '/cal/personal/' },
       ]),
-      fetchCalendarObjects: mock.fn(async () => calendarObjects),
-      updateCalendarObject: mock.fn(async () => ({})),
-      deleteCalendarObject: mock.fn(async () => ({})),
+      fetchCalendarObjects: mock.fn(async (_args: any) => calendarObjects),
+      updateCalendarObject: mock.fn(async (_args: any) => ({})),
+      deleteCalendarObject: mock.fn(async (_args: any) => ({})),
     };
     (client as any).client = mockDAVClient;
     return { client, mockDAVClient };
@@ -728,8 +730,8 @@ describe('CalDAVCalendarClient.deleteCalendarEvent', () => {
       fetchCalendars: mock.fn(async () => [
         { displayName: 'Personal', url: '/cal/personal/' },
       ]),
-      fetchCalendarObjects: mock.fn(async () => calendarObjects),
-      deleteCalendarObject: mock.fn(async () => ({})),
+      fetchCalendarObjects: mock.fn(async (_args: any) => calendarObjects),
+      deleteCalendarObject: mock.fn(async (_args: any) => ({})),
     };
     (client as any).client = mockDAVClient;
     return { client, mockDAVClient };
@@ -772,7 +774,7 @@ describe('CalDAVCalendarClient.getCalendarEventById', () => {
       fetchCalendars: mock.fn(async () => [
         { displayName: 'Personal', url: '/cal/personal/' },
       ]),
-      fetchCalendarObjects: mock.fn(async () => calendarObjects),
+      fetchCalendarObjects: mock.fn(async (_args: any) => calendarObjects),
     };
     (client as any).client = mockDAVClient;
     return { client, mockDAVClient };
@@ -1479,8 +1481,8 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
       fetchCalendars: mock.fn(async () => [
         { displayName: 'Personal', url: '/cal/personal/' },
       ]),
-      fetchCalendarObjects: mock.fn(async () => calendarObjects),
-      updateCalendarObject: mock.fn(async () => ({})),
+      fetchCalendarObjects: mock.fn(async (_args: any) => calendarObjects),
+      updateCalendarObject: mock.fn(async (_args: any) => ({})),
     };
     (client as any).client = mockDAVClient;
     return { client, mockDAVClient };
@@ -1828,7 +1830,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
       login: mock.fn(async () => {}),
       fetchCalendars: mock.fn(async () => [{ displayName: 'Personal', url: '/cal/personal/' }]),
       fetchCalendarObjects: mock.fn(async () => objects),
-      updateCalendarObject: mock.fn(async () => ({})),
+      updateCalendarObject: mock.fn(async (_args: any) => ({})),
     };
     (client as any).client = mockDAVClient;
 
@@ -1857,7 +1859,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
       login: mock.fn(async () => {}),
       fetchCalendars: mock.fn(async () => [{ displayName: 'Personal', url: '/cal/personal/' }]),
       fetchCalendarObjects: mock.fn(async () => objects),
-      updateCalendarObject: mock.fn(async () => ({})),
+      updateCalendarObject: mock.fn(async (_args: any) => ({})),
     };
     (client as any).client = mockDAVClient;
 
@@ -1972,7 +1974,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent recurring events', () => {
         { displayName: 'Personal', url: '/cal/personal/' },
       ]),
       fetchCalendarObjects: mock.fn(async () => objects),
-      updateCalendarObject: mock.fn(async () => ({})),
+      updateCalendarObject: mock.fn(async (_args: any) => ({})),
     };
     (client as any).client = mockDAVClient;
     return { client, mockDAVClient };
@@ -2087,7 +2089,7 @@ describe('CalDAVCalendarClient.createCalendarEvent with participants', () => {
       fetchCalendars: mock.fn(async () => [
         { displayName: 'Personal', url: '/cal/personal/' },
       ]),
-      createCalendarObject: mock.fn(async () => ({})),
+      createCalendarObject: mock.fn(async (_args: any) => ({})),
     };
     (client as any).client = mockDAVClient;
     return { client, mockDAVClient };
@@ -2357,8 +2359,8 @@ describe('Additional plan-required updateCalendarEvent tests', () => {
       fetchCalendars: mock.fn(async () => [
         { displayName: 'Personal', url: '/cal/personal/' },
       ]),
-      fetchCalendarObjects: mock.fn(async () => calendarObjects),
-      updateCalendarObject: mock.fn(async () => ({})),
+      fetchCalendarObjects: mock.fn(async (_args: any) => calendarObjects),
+      updateCalendarObject: mock.fn(async (_args: any) => ({})),
     };
     (client as any).client = mockDAVClient;
     return { client, mockDAVClient };
@@ -2470,7 +2472,7 @@ describe('Recurring event: no orphans proceeds without confirmRecurring', () => 
       login: mock.fn(async () => {}),
       fetchCalendars: mock.fn(async () => [{ displayName: 'Personal', url: '/cal/personal/' }]),
       fetchCalendarObjects: mock.fn(async () => objects),
-      updateCalendarObject: mock.fn(async () => ({})),
+      updateCalendarObject: mock.fn(async (_args: any) => ({})),
     };
     (client as any).client = mockDAVClient;
 
@@ -2805,7 +2807,7 @@ describe('updateCalendarEvent — rrule DoS guard', () => {
       login: mock.fn(async () => {}),
       fetchCalendars: mock.fn(async () => [{ displayName: 'Personal', url: '/cal/personal/' }]),
       fetchCalendarObjects: mock.fn(async () => [{ data: icalData, url: '/cal/dos.ics' }]),
-      updateCalendarObject: mock.fn(async () => ({ status: 207 })),
+      updateCalendarObject: mock.fn(async (_args: any) => ({ status: 207 })),
     };
     return client;
   }
@@ -2946,7 +2948,7 @@ describe('recurring guards: RDATE and exception-first ordering', () => {
       login: mock.fn(async () => {}),
       fetchCalendars: mock.fn(async () => [{ displayName: 'Personal', url: '/cal/personal/' }]),
       fetchCalendarObjects: mock.fn(async () => [obj]),
-      updateCalendarObject: mock.fn(async () => ({ status: 207 })),
+      updateCalendarObject: mock.fn(async (_args: any) => ({ status: 207 })),
       deleteCalendarObject: mock.fn(async () => ({ status: 204 })),
     };
     (client as any).client = dav;

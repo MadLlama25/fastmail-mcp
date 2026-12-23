@@ -26,7 +26,7 @@ function makeClient(): JmapClient {
 }
 
 function stubMakeRequest(client: JmapClient, response: any) {
-  mock.method(client, 'makeRequest', async () => response);
+  mock.method(client, 'makeRequest', async (_req: any) => response);
 }
 
 function stubMailboxes(client: JmapClient, mailboxes: any[] = [INBOX_MAILBOX, DRAFTS_MAILBOX, TRASH_MAILBOX, SENT_MAILBOX]) {
@@ -125,7 +125,7 @@ describe('getRecentEmails', () => {
       TRASH_MAILBOX,
       { id: 'mb-junk', name: 'Spam', role: 'junk' },
     ]);
-    const makeReq = mock.method(client, 'makeRequest', async () => ({
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [
         ['Email/query', { ids: [] }, 'query'],
         ['Email/get', { list: [] }, 'emails'],
@@ -143,7 +143,7 @@ describe('getRecentEmails', () => {
 
   it('uses an unfiltered query when no Trash/Spam mailboxes exist', async () => {
     stubMailboxes(client, [INBOX_MAILBOX, SENT_MAILBOX]);
-    const makeReq = mock.method(client, 'makeRequest', async () => ({
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [
         ['Email/query', { ids: [] }, 'query'],
         ['Email/get', { list: [] }, 'emails'],
@@ -158,7 +158,7 @@ describe('getRecentEmails', () => {
 
   it('still scopes to a single mailbox when one is named', async () => {
     stubMailboxes(client);
-    const makeReq = mock.method(client, 'makeRequest', async () => ({
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [
         ['Email/query', { ids: [] }, 'query'],
         ['Email/get', { list: [] }, 'emails'],
@@ -183,7 +183,7 @@ describe('getEmails', () => {
   });
 
   it('returns emails with mailboxId filter', async () => {
-    const makeReq = mock.method(client, 'makeRequest', async () => ({
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [
         ['Email/query', { ids: ['e1'] }, 'query'],
         ['Email/get', { list: [{ id: 'e1', subject: 'Filtered' }] }, 'emails'],
@@ -198,7 +198,7 @@ describe('getEmails', () => {
   });
 
   it('returns emails without mailboxId, excluding Trash and Spam by default', async () => {
-    const makeReq = mock.method(client, 'makeRequest', async () => ({
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [
         ['Email/query', { ids: ['e1'] }, 'query'],
         ['Email/get', { list: [{ id: 'e1', subject: 'All' }] }, 'emails'],
@@ -216,7 +216,7 @@ describe('getEmails', () => {
   });
 
   it('includes Trash and Spam when includeTrashSpam is true', async () => {
-    const makeReq = mock.method(client, 'makeRequest', async () => ({
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [
         ['Email/query', { ids: [] }, 'query'],
         ['Email/get', { list: [] }, 'emails'],
@@ -296,7 +296,7 @@ describe('moveEmail', () => {
     // First call: getEmail to read current mailboxIds
     // Second call: Email/set to move
     let callCount = 0;
-    mock.method(client, 'makeRequest', async () => {
+    mock.method(client, 'makeRequest', async (_req: any) => {
       callCount++;
       if (callCount === 1) {
         return {
@@ -318,7 +318,7 @@ describe('moveEmail', () => {
 
   it('throws when update fails', async () => {
     let callCount = 0;
-    mock.method(client, 'makeRequest', async () => {
+    mock.method(client, 'makeRequest', async (_req: any) => {
       callCount++;
       if (callCount === 1) {
         return {
@@ -388,7 +388,7 @@ describe('markEmailRead', () => {
   });
 
   it('marks email as read', async () => {
-    const makeReq = mock.method(client, 'makeRequest', async () => ({
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [
         ['Email/set', { updated: { 'e1': null } }, 'updateEmail'],
       ],
@@ -401,7 +401,7 @@ describe('markEmailRead', () => {
   });
 
   it('marks email as unread', async () => {
-    const makeReq = mock.method(client, 'makeRequest', async () => ({
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [
         ['Email/set', { updated: { 'e1': null } }, 'updateEmail'],
       ],
@@ -440,7 +440,7 @@ describe('bulkMarkRead', () => {
   });
 
   it('marks multiple emails as read in one request', async () => {
-    const makeReq = mock.method(client, 'makeRequest', async () => ({
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [
         ['Email/set', { updated: { 'e1': null, 'e2': null, 'e3': null } }, 'bulkUpdate'],
       ],
@@ -455,7 +455,7 @@ describe('bulkMarkRead', () => {
   });
 
   it('marks multiple emails as unread', async () => {
-    const makeReq = mock.method(client, 'makeRequest', async () => ({
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [
         ['Email/set', { updated: { 'e1': null, 'e2': null } }, 'bulkUpdate'],
       ],
@@ -619,7 +619,7 @@ describe('ascending sort parameter', () => {
     beforeEach(() => stubMailboxes(client));
 
     it('defaults to isAscending: false', async () => {
-      const makeReq = mock.method(client, 'makeRequest', async () => QUERY_GET_RESPONSE);
+      const makeReq = mock.method(client, 'makeRequest', async (_req: any) => QUERY_GET_RESPONSE);
 
       await client.getEmails('mb-inbox', 5);
 
@@ -628,7 +628,7 @@ describe('ascending sort parameter', () => {
     });
 
     it('passes ascending=true as isAscending: true', async () => {
-      const makeReq = mock.method(client, 'makeRequest', async () => QUERY_GET_RESPONSE);
+      const makeReq = mock.method(client, 'makeRequest', async (_req: any) => QUERY_GET_RESPONSE);
 
       await client.getEmails('mb-inbox', 5, true);
 
@@ -641,7 +641,7 @@ describe('ascending sort parameter', () => {
     beforeEach(() => stubMailboxes(client));
 
     it('defaults to isAscending: false', async () => {
-      const makeReq = mock.method(client, 'makeRequest', async () => QUERY_GET_RESPONSE);
+      const makeReq = mock.method(client, 'makeRequest', async (_req: any) => QUERY_GET_RESPONSE);
 
       await client.searchEmails('test', 10);
 
@@ -650,7 +650,7 @@ describe('ascending sort parameter', () => {
     });
 
     it('passes ascending=true as isAscending: true', async () => {
-      const makeReq = mock.method(client, 'makeRequest', async () => QUERY_GET_RESPONSE);
+      const makeReq = mock.method(client, 'makeRequest', async (_req: any) => QUERY_GET_RESPONSE);
 
       await client.searchEmails('test', 10, true);
 
@@ -662,7 +662,7 @@ describe('ascending sort parameter', () => {
   describe('getRecentEmails', () => {
     it('defaults to isAscending: false', async () => {
       stubMailboxes(client);
-      const makeReq = mock.method(client, 'makeRequest', async () => QUERY_GET_RESPONSE);
+      const makeReq = mock.method(client, 'makeRequest', async (_req: any) => QUERY_GET_RESPONSE);
 
       await client.getRecentEmails(10, 'inbox');
 
@@ -672,7 +672,7 @@ describe('ascending sort parameter', () => {
 
     it('passes ascending=true as isAscending: true', async () => {
       stubMailboxes(client);
-      const makeReq = mock.method(client, 'makeRequest', async () => QUERY_GET_RESPONSE);
+      const makeReq = mock.method(client, 'makeRequest', async (_req: any) => QUERY_GET_RESPONSE);
 
       await client.getRecentEmails(10, 'inbox', true);
 
@@ -685,7 +685,7 @@ describe('ascending sort parameter', () => {
     beforeEach(() => stubMailboxes(client));
 
     it('defaults to isAscending: false when ascending not specified', async () => {
-      const makeReq = mock.method(client, 'makeRequest', async () => QUERY_GET_RESPONSE);
+      const makeReq = mock.method(client, 'makeRequest', async (_req: any) => QUERY_GET_RESPONSE);
 
       await client.advancedSearch({ query: 'test' });
 
@@ -694,7 +694,7 @@ describe('ascending sort parameter', () => {
     });
 
     it('passes ascending: true as isAscending: true', async () => {
-      const makeReq = mock.method(client, 'makeRequest', async () => QUERY_GET_RESPONSE);
+      const makeReq = mock.method(client, 'makeRequest', async (_req: any) => QUERY_GET_RESPONSE);
 
       await client.advancedSearch({ query: 'test', ascending: true });
 
@@ -740,7 +740,7 @@ describe('metadata variants — JMAP properties allowlist', () => {
   }
 
   it('getEmailsMetadata excludes preview and body fields from Email/get properties', async () => {
-    const makeReq = mock.method(client, 'makeRequest', async () => QUERY_GET_RESPONSE);
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => QUERY_GET_RESPONSE);
 
     await client.getEmailsMetadata('mb-inbox', 5);
 
@@ -749,7 +749,7 @@ describe('metadata variants — JMAP properties allowlist', () => {
   });
 
   it('searchEmailsMetadata excludes preview and body fields from Email/get properties', async () => {
-    const makeReq = mock.method(client, 'makeRequest', async () => QUERY_GET_RESPONSE);
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => QUERY_GET_RESPONSE);
 
     await client.searchEmailsMetadata('test', 10);
 
@@ -758,7 +758,7 @@ describe('metadata variants — JMAP properties allowlist', () => {
   });
 
   it('advancedSearchMetadata excludes preview and body fields from Email/get properties', async () => {
-    const makeReq = mock.method(client, 'makeRequest', async () => QUERY_GET_RESPONSE);
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => QUERY_GET_RESPONSE);
 
     await client.advancedSearchMetadata({ query: 'test', mailboxId: 'mb-inbox' });
 
@@ -770,7 +770,7 @@ describe('metadata variants — JMAP properties allowlist', () => {
     // The metadata variant is structurally identical to advancedSearch except
     // for the property list — confirm filter handling is intact (mailbox,
     // recipient, attachment, isUnread/isPinned conjunction).
-    const makeReq = mock.method(client, 'makeRequest', async () => QUERY_GET_RESPONSE);
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => QUERY_GET_RESPONSE);
 
     await client.advancedSearchMetadata({
       mailboxId: 'mb-inbox',
@@ -793,7 +793,7 @@ describe('metadata variants — JMAP properties allowlist', () => {
     // privacy-critical call is the second `makeRequest` (the Thread/get +
     // Email/get composite). We only inspect that one's properties list.
     let callIndex = 0;
-    const makeReq = mock.method(client, 'makeRequest', async () => {
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => {
       callIndex += 1;
       if (callIndex === 1) {
         // First call: threadId resolution probe.
@@ -989,7 +989,7 @@ describe('advancedSearch and advancedSearchMetadata wire requiredMailboxIds corr
   });
 
   it('advancedSearch sends a FilterOperator AND when requiredMailboxIds has 2 entries', async () => {
-    const makeReq = mock.method(client, 'makeRequest', async () => QUERY_GET_RESPONSE);
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => QUERY_GET_RESPONSE);
 
     await client.advancedSearch({
       requiredMailboxIds: ['mb-inbox', 'mb-label'],
@@ -1005,7 +1005,7 @@ describe('advancedSearch and advancedSearchMetadata wire requiredMailboxIds corr
   });
 
   it('advancedSearchMetadata sends a negated mailbox condition when excludeMailboxIds is set', async () => {
-    const makeReq = mock.method(client, 'makeRequest', async () => QUERY_GET_RESPONSE);
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => QUERY_GET_RESPONSE);
 
     await client.advancedSearchMetadata({
       mailboxId: 'mb-parent',
@@ -1025,7 +1025,7 @@ describe('advancedSearch and advancedSearchMetadata wire requiredMailboxIds corr
   it('advancedSearch backwards-compat: legacy single-mailbox calls still produce flat filter', async () => {
     // Pre-1.11 callers passing only mailboxId must continue to produce a flat
     // FilterCondition shape.
-    const makeReq = mock.method(client, 'makeRequest', async () => QUERY_GET_RESPONSE);
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => QUERY_GET_RESPONSE);
 
     await client.advancedSearch({ mailboxId: 'mb-only' });
 
@@ -1044,7 +1044,7 @@ describe('getThread draft handling', () => {
   // A thread containing a normal email plus an in-progress draft reply.
   const stubThreadWithDraft = () => {
     let callCount = 0;
-    return mock.method(client, 'makeRequest', async () => {
+    return mock.method(client, 'makeRequest', async (_req: any) => {
       callCount++;
       if (callCount === 1) {
         return {
@@ -1091,7 +1091,7 @@ describe('query total result count', () => {
   });
 
   it('getEmails requests calculateTotal on Email/query', async () => {
-    const makeReq = mock.method(client, 'makeRequest', async () => ({
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [
         ['Email/query', { ids: [] }, 'query'],
         ['Email/get', { list: [] }, 'emails'],
@@ -1130,7 +1130,7 @@ describe('query total result count', () => {
   });
 
   it('metadata variants request and surface the total without widening the property allowlist', async () => {
-    const makeReq = mock.method(client, 'makeRequest', async () => ({
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [
         ['Email/query', { ids: ['e1'], total: 7 }, 'query'],
         ['Email/get', { list: [{ id: 'e1', subject: 'Meta' }] }, 'emails'],
@@ -1193,7 +1193,7 @@ describe('getContacts total result count', () => {
   it('AddressBook fallback returns items without a total', async () => {
     const client = makeContactsClient();
     let call = 0;
-    mock.method(client, 'makeRequest', async () => {
+    mock.method(client, 'makeRequest', async (_req: any) => {
       call += 1;
       if (call === 1) {
         throw new Error('ContactCard/query not supported');
@@ -1281,8 +1281,9 @@ describe('attachments on send', () => {
       assert.equal(out.blobId, 'B1');
       const [url, opts] = fetchMock.mock.calls[0].arguments;
       assert.equal(url, `https://api.fastmail.com/jmap/upload/${ACCOUNT_ID}/`);
+      assert.ok(opts);
       assert.equal(opts.method, 'POST');
-      assert.equal(opts.headers['Content-Type'], 'text/plain');
+      assert.equal((opts.headers as Record<string, string>)['Content-Type'], 'text/plain');
       assert.equal(opts.redirect, 'error');
     } finally { fetchMock.mock.restore(); }
   });
@@ -1329,7 +1330,7 @@ describe('attachments on send', () => {
     const client = makeUploadClient();
     mock.method(client, 'getIdentities', async () => [IDENTITY]);
     mock.method(client, 'getMailboxes', async () => [DRAFTS_MAILBOX, SENT_MAILBOX]);
-    const makeReq = mock.method(client, 'makeRequest', async () => ({
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [
         ['Email/set', { created: { draft: { id: 'e9' } } }, 'createEmail'],
         ['EmailSubmission/set', { created: { submission: { id: 's9' } } }, 'submitEmail'],
@@ -1369,6 +1370,7 @@ describe('attachments on send', () => {
     await client.updateDraft('d1', { subject: 'Edited subject only' });
 
     const setCall = makeReq.mock.calls.find((c: any) => c.arguments[0].methodCalls[0][0] === 'Email/set');
+    assert.ok(setCall);
     const recreated = setCall.arguments[0].methodCalls[0][1].create.draft;
     assert.deepEqual(recreated.attachments, [{ blobId: 'B-keep', type: 'image/png', name: 'pic.png', disposition: 'attachment' }]);
   });
@@ -1702,7 +1704,7 @@ describe('getThreadMetadata draft handling', () => {
 
   const stubMetadataThreadWithDraft = () => {
     let callCount = 0;
-    return mock.method(client, 'makeRequest', async () => {
+    return mock.method(client, 'makeRequest', async (_req: any) => {
       callCount++;
       if (callCount === 1) {
         return { methodResponses: [['Email/get', { list: [{ threadId: 'thread-1' }] }, 'checkEmail']] };
@@ -1864,7 +1866,7 @@ describe('Trash/Spam exclusion defaults and result sanitization', () => {
   });
 
   it('searchEmails excludes Trash and Spam by default', async () => {
-    const makeReq = mock.method(client, 'makeRequest', async () => queryResponse());
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => queryResponse());
     await client.searchEmails('hello', 10);
     const filter = makeReq.mock.calls[0].arguments[0].methodCalls[0][1].filter;
     assert.equal(filter.operator, 'AND');
@@ -1873,14 +1875,14 @@ describe('Trash/Spam exclusion defaults and result sanitization', () => {
   });
 
   it('searchEmails includeTrashSpam=true uses the plain text filter', async () => {
-    const makeReq = mock.method(client, 'makeRequest', async () => queryResponse());
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => queryResponse());
     await client.searchEmails('hello', 10, false, false, true);
     const filter = makeReq.mock.calls[0].arguments[0].methodCalls[0][1].filter;
     assert.deepEqual(filter, { text: 'hello' });
   });
 
   it('searchEmailsMetadata excludes Trash and Spam by default and honors includeTrashSpam', async () => {
-    const makeReq = mock.method(client, 'makeRequest', async () => queryResponse());
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => queryResponse());
     await client.searchEmailsMetadata('hello', 10);
     assert.equal(makeReq.mock.calls[0].arguments[0].methodCalls[0][1].filter.operator, 'AND');
 
@@ -1890,7 +1892,7 @@ describe('Trash/Spam exclusion defaults and result sanitization', () => {
   });
 
   it('advancedSearch excludes Trash and Spam for unscoped searches but not scoped searches', async () => {
-    const makeReq = mock.method(client, 'makeRequest', async () => queryResponse());
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => queryResponse());
     await client.advancedSearch({ query: 'hello' });
     let filter = makeReq.mock.calls[0].arguments[0].methodCalls[0][1].filter;
     assert.equal(filter.operator, 'AND');
@@ -1908,7 +1910,7 @@ describe('Trash/Spam exclusion defaults and result sanitization', () => {
   });
 
   it('search results include mailboxPaths, stripped preview padding, meaningful keywords, and no null fields', async () => {
-    mock.method(client, 'makeRequest', async () => queryResponse([{
+    mock.method(client, 'makeRequest', async (_req: any) => queryResponse([{
       id: 'e1',
       mailboxIds: { 'mb-catch': true, 'mb-inbox': true },
       subject: 'Hello',
@@ -1928,7 +1930,7 @@ describe('Trash/Spam exclusion defaults and result sanitization', () => {
   });
 
   it('getEmailMetadata adds mailboxPaths and removes internal keywords/nulls', async () => {
-    mock.method(client, 'makeRequest', async () => ({
+    mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [['Email/get', { list: [{
         id: 'e1', mailboxIds: { 'mb-catch': true }, keywords: { '$seen': true, '$x-internal': true }, replyTo: null, subject: 'Hi',
       }] }, 'emailMetadata']],
@@ -1964,7 +1966,7 @@ describe('Trash/Spam exclusion defaults and result sanitization', () => {
 
   it('get_recent_emails requests and returns threadId', async () => {
     stubMailboxes(client);
-    const makeReq = mock.method(client, 'makeRequest', async () => ({
+    const makeReq = mock.method(client, 'makeRequest', async (_req: any) => ({
       methodResponses: [
         ['Email/query', { ids: ['e1'], total: 1 }, 'query'],
         ['Email/get', { list: [{ id: 'e1', threadId: 'thread-1', subject: 'Recent' }] }, 'emails'],
