@@ -37,7 +37,7 @@
   "dependencies": {
     "@modelcontextprotocol/server": "^2.6.0",
     "rrule": "^2.8.1",
-    "tsdav": "^2.5.2"
+    "tsdav": "^2.5.3"
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "^2.6.0",
