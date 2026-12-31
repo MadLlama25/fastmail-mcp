@@ -92,15 +92,16 @@ export function formatQueryResult(result: QueryResult): string {
 
 export const ATTACHMENTS_INPUT_SCHEMA = {
   type: 'array',
-  description: 'Files to attach. Each entry must use EXACTLY ONE source: localPath (a file inside the configured download directory), emailId + attachmentId (re-attach an attachment from an existing email — no bytes are copied), or blobId (an already-uploaded JMAP blob). Optional name/type override the inferred filename and MIME type.',
+  description: 'Files to attach. Each entry must use EXACTLY ONE source: localPath (a file inside the configured download directory), content (standard base64 of the file, with name), emailId + attachmentId (re-attach an attachment from an existing email — no bytes are copied), or blobId (an already-uploaded JMAP blob, e.g. from upload_attachment). Optional name/type override the inferred filename and MIME type.',
   items: {
     type: 'object',
     properties: {
       localPath: { type: 'string', description: 'Path to a file within FASTMAIL_DOWNLOAD_DIR (relative paths resolve against it)' },
+      content: { type: 'string', description: 'Standard base64 of the file (requires name). Only use when the file is not on the disk of this server' },
       emailId: { type: 'string', description: 'Source email ID (use with attachmentId)' },
       attachmentId: { type: 'string', description: 'Attachment partId, blobId, or zero-based index within the source email' },
       blobId: { type: 'string', description: 'An existing blob ID in this account' },
-      name: { type: 'string', description: 'Override the attachment filename' },
+      name: { type: 'string', description: 'Override the attachment filename (required with content)' },
       type: { type: 'string', description: 'Override the MIME type' },
     },
   },

@@ -26,6 +26,8 @@ import {
   quoteParamValue,
   requireNonEmpty,
   validateClearFields,
+  setAttendeePartStat,
+  normalizeRsvpStatus,
   CalDAVCalendarClient,
 } from './caldav-client.js';
 
@@ -530,6 +532,171 @@ describe('CalDAVCalendarClient.getCalendarEvents', () => {
       undefined, 50, '2026-03-25T00:00:00Z', '2026-03-27T00:00:00Z',
     );
     assert.deepEqual(events.map(e => e.title), ['Occurrence one', 'Occurrence two']);
+  });
+
+  it('filters by text query across title, description, location, and participants', async () => {
+    const rich = (uid: string, summary: string, start: string, extra: string[] = []) => [
+      'BEGIN:VCALENDAR', 'BEGIN:VEVENT', `UID:${uid}`, `DTSTART:${start}`, `SUMMARY:${summary}`,
+      ...extra, 'END:VEVENT', 'END:VCALENDAR',
+    ].join('\r\n');
+    const objects = [
+      { url: '/a.ics', data: rich('a', 'Team lunch', '20260325T120000Z', ['LOCATION:Cafe']) },
+      { url: '/b.ics', data: rich('b', 'Budget review', '20260325T090000Z', ['DESCRIPTION:Q3 BUDGET planning']) },
+      { url: '/c.ics', data: rich('c', 'Sync', '20260325T100000Z', ['ATTENDEE;CN=Alice:mailto:alice@example.com']) },
+    ];
+    const { client } = createMockedClient(objects);
+
+    assert.deepEqual((await client.getCalendarEvents(undefined, 50, undefined, undefined, 'budget')).map(e => e.id), ['b']);
+    assert.deepEqual((await client.getCalendarEvents(undefined, 50, undefined, undefined, 'CAFE')).map(e => e.id), ['a']);
+    assert.deepEqual((await client.getCalendarEvents(undefined, 50, undefined, undefined, 'alice@example.com')).map(e => e.id), ['c']);
+    // Limit is applied after filtering (and after sorting by start).
+    assert.deepEqual((await client.getCalendarEvents(undefined, 1, undefined, undefined, 'budget')).map(e => e.id), ['b']);
+    assert.equal((await client.getCalendarEvents(undefined, 50, undefined, undefined, 'no-such-match')).length, 0);
+  });
+});
+
+describe('setAttendeePartStat', () => {
+  function ical(attendees: string[], lineEnding: string = '\r\n'): string {
+    return [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'BEGIN:VEVENT',
+      'UID:evt1@fm',
+      'DTSTAMP:20260401T000000Z',
+      'SUMMARY:Planning',
+      ...attendees,
+      'ORGANIZER;CN=Boss:mailto:boss@example.com',
+      'X-CUSTOM-PROP:keep me',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join(lineEnding);
+  }
+
+  it('updates the matching attendee while preserving other params, attendees, and unknown properties', () => {
+    const data = ical([
+      'ATTENDEE;CN=Alice;PARTSTAT=ACCEPTED;ROLE=REQ-PARTICIPANT:mailto:alice@example.com',
+      'ATTENDEE;CN=Bob;PARTSTAT=TENTATIVE;ROLE=OPT-PARTICIPANT;CUTYPE=INDIVIDUAL;RSVP=TRUE:mailto:bob@example.com',
+    ]);
+    const updated = setAttendeePartStat(data, 'BOB@example.com', 'DECLINED');
+    const unfolded = updated.replace(/\r\n[ \t]/g, '');
+    assert.ok(unfolded.includes('ATTENDEE;CN=Bob;PARTSTAT=DECLINED;ROLE=OPT-PARTICIPANT;CUTYPE=INDIVIDUAL;RSVP=TRUE:mailto:bob@example.com'));
+    assert.ok(unfolded.includes('ATTENDEE;CN=Alice;PARTSTAT=ACCEPTED;ROLE=REQ-PARTICIPANT:mailto:alice@example.com'));
+    assert.ok(unfolded.includes('ORGANIZER;CN=Boss:mailto:boss@example.com'));
+    assert.ok(unfolded.includes('X-CUSTOM-PROP:keep me'));
+    assert.equal(updated.includes('\r\n'), true);
+    assert.equal(updated.replace(/\r\n/g, '').includes('\n'), false);
+  });
+
+  it('adds PARTSTAT when the attendee line has none', () => {
+    const updated = setAttendeePartStat(ical(['ATTENDEE;CN=Carol;ROLE=OPT-PARTICIPANT:mailto:carol@example.com']), 'carol@example.com', 'TENTATIVE');
+    const unfolded = updated.replace(/\r\n[ \t]/g, '');
+    assert.ok(unfolded.includes('ATTENDEE;CN=Carol;ROLE=OPT-PARTICIPANT;PARTSTAT=TENTATIVE:mailto:carol@example.com'));
+  });
+
+  it('unfolds and refolds long attendee lines without losing parameters', () => {
+    const longLine = 'ATTENDEE;CN="Very Long Attendee Name For Testing";PARTSTAT=NEEDS-ACTION;ROLE=REQ-PARTICIPANT;CUTYPE=INDIVIDUAL;RSVP=TRUE:mailto:long.attendee@example.com';
+    const data = ical(['ATTENDEE;CN=Alice:mailto:alice@example.com', foldICalLine(longLine, '\r\n')]);
+    const updated = setAttendeePartStat(data, 'long.attendee@example.com', 'ACCEPTED');
+    const attendees = parseAllICalProperties(extractVEvent(updated) ?? '', 'ATTENDEE');
+    const parsed = attendees.map(line => parseAttendee(line));
+    assert.equal(parsed.length, 2);
+    const longAttendee = parsed.find(p => p.email === 'long.attendee@example.com');
+    assert.equal(longAttendee?.status, 'ACCEPTED');
+    assert.equal(longAttendee?.role, 'REQ-PARTICIPANT');
+    assert.equal(longAttendee?.cutype, 'INDIVIDUAL');
+    assert.equal(longAttendee?.rsvp, true);
+    assert.equal(longAttendee?.name, 'Very Long Attendee Name For Testing');
+    // Refolded at the 75-octet limit.
+    for (const line of updated.split('\r\n').filter(l => l.startsWith('ATTENDEE') || l.startsWith(' '))) {
+      assert.ok(Buffer.byteLength(line, 'utf8') <= 75, `folded line too long: ${line}`);
+    }
+  });
+
+  it('preserves LF-only line endings', () => {
+    const data = ical(['ATTENDEE;CN=Alice:mailto:alice@example.com'], '\n');
+    const updated = setAttendeePartStat(data, 'alice@example.com', 'ACCEPTED');
+    assert.equal(updated.includes('\r'), false);
+    assert.ok(updated.includes('\nATTENDEE;CN=Alice;PARTSTAT=ACCEPTED:mailto:alice@example.com\n'));
+  });
+
+  it('ignores ATTENDEE lines nested inside sub-components such as VALARM', () => {
+    const data = [
+      'BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'UID:e', 'BEGIN:VALARM',
+      'ATTENDEE:mailto:alice@example.com', 'END:VALARM',
+      'END:VEVENT', 'END:VCALENDAR',
+    ].join('\r\n');
+    assert.throws(() => setAttendeePartStat(data, 'alice@example.com', 'ACCEPTED'), /No ATTENDEE matches/);
+  });
+
+  it('throws helpful errors for missing attendees and organizer-only addresses', () => {
+    const data = ical(['ATTENDEE;CN=Alice:mailto:alice@example.com']);
+    assert.throws(
+      () => setAttendeePartStat(data, 'nobody@example.com', 'ACCEPTED'),
+      /No ATTENDEE matches 'nobody@example\.com'.*Event attendees: alice@example\.com/,
+    );
+    assert.throws(
+      () => setAttendeePartStat(data, 'boss@example.com', 'DECLINED'),
+      /You are the organizer/,
+    );
+    assert.throws(() => setAttendeePartStat('', 'alice@example.com', 'ACCEPTED'), /empty input/);
+  });
+});
+
+describe('normalizeRsvpStatus', () => {
+  it('maps accepted/declined/tentative case-insensitively and rejects others', () => {
+    assert.equal(normalizeRsvpStatus('accepted'), 'ACCEPTED');
+    assert.equal(normalizeRsvpStatus(' DECLINED '), 'DECLINED');
+    assert.equal(normalizeRsvpStatus('Tentative'), 'TENTATIVE');
+    assert.throws(() => normalizeRsvpStatus('maybe'), /Invalid RSVP response/);
+    assert.throws(() => normalizeRsvpStatus(undefined), /response is required/);
+  });
+});
+
+describe('CalDAVCalendarClient.rsvpEvent', () => {
+  function createRsvpClient(objects: Array<{ data: string; url: string }>) {
+    const client = new CalDAVCalendarClient({ username: 'me@fastmail.com', password: 'test' });
+    const mockDAVClient = {
+      login: mock.fn(async () => {}),
+      fetchCalendars: mock.fn(async () => [{ displayName: 'Personal', url: '/cal/personal/' }]),
+      fetchCalendarObjects: mock.fn(async (_args: any) => objects),
+      updateCalendarObject: mock.fn(async (_args: any) => ({})),
+    };
+    (client as any).client = mockDAVClient;
+    return { client, mockDAVClient };
+  }
+
+  const data = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0',
+    'BEGIN:VEVENT', 'UID:invite1@fm', 'DTSTAMP:20260401T000000Z',
+    'DTSTART:20260407T140000Z', 'DTEND:20260407T150000Z', 'SUMMARY:Meeting',
+    'ATTENDEE;CN=Me;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:me@fastmail.com',
+    'ATTENDEE;CN=Alice;PARTSTAT=ACCEPTED:mailto:alice@example.com',
+    'ORGANIZER;CN=Alice:mailto:alice@example.com',
+    'END:VEVENT', 'END:VCALENDAR',
+  ].join('\r\n');
+
+  it('updates the default CalDAV username attendee and writes the object back', async () => {
+    const { client, mockDAVClient } = createRsvpClient([{ data, url: '/cal/invite1.ics' }]);
+    const result = await client.rsvpEvent('invite1@fm', 'accepted');
+    assert.deepEqual(result, { eventId: 'invite1@fm', attendee: 'me@fastmail.com', response: 'ACCEPTED' });
+
+    const updatedData = mockDAVClient.updateCalendarObject.mock.calls[0].arguments[0].calendarObject.data;
+    const attendee = parseAllICalProperties(extractVEvent(updatedData) ?? '', 'ATTENDEE')
+      .map(parseAttendee)
+      .find(p => p.email === 'me@fastmail.com');
+    assert.equal(attendee?.status, 'ACCEPTED');
+    assert.equal(attendee?.rsvp, true);
+    assert.ok(updatedData.includes('ATTENDEE;CN=Alice;PARTSTAT=ACCEPTED:mailto:alice@example.com'));
+    assert.notEqual(parseICalValue(extractVEvent(updatedData) ?? '', 'DTSTAMP'), '20260401T000000Z');
+    assert.notEqual(parseICalValue(extractVEvent(updatedData) ?? '', 'LAST-MODIFIED'), undefined);
+  });
+
+  it('honours an explicit attendee override and rejects missing events', async () => {
+    const { client } = createRsvpClient([{ data, url: '/cal/invite1.ics' }]);
+    const result = await client.rsvpEvent('invite1@fm', 'tentative', 'alice@example.com');
+    assert.equal(result.response, 'TENTATIVE');
+    assert.equal(result.attendee, 'alice@example.com');
+    await assert.rejects(() => client.rsvpEvent('unknown@fm', 'accepted'), /Calendar event not found/);
   });
 });
 

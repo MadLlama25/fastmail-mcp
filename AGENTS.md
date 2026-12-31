@@ -24,7 +24,7 @@ Requires Node.js >=22 (CI tests 22, 24, 26). No formatter is configured.
   - `email-read.ts` / `email-write.ts`: mailbox/read/search/attachment and send/draft/mutation handlers.
   - `contacts.ts`, `calendar.ts`, `system.ts`: contacts, CalDAV calendar, and availability/test tools.
   - `index.ts`: `buildToolDefinitions()` (applies `applyToolPolicy`) and `dispatchToolCall()`.
-- Pure helper modules (`tool-policy.ts`, `confirm.ts`, `coerce.ts`, `email-format.ts`, `reply.ts`, `signature.ts`, `error-format.ts`, `url-validation.ts`, `safe-fetch.ts`) hold policy, parsing, and formatting logic outside `index.ts` for isolated unit testing.
+- Pure helper modules (`tool-policy.ts`, `confirm.ts`, `coerce.ts`, `email-format.ts`, `reply.ts`, `markdown.ts`, `signature.ts`, `error-format.ts`, `url-validation.ts`, `safe-fetch.ts`) hold policy, parsing, and formatting logic outside `index.ts` for isolated unit testing.
 - Protocol split across clients:
   - `src/jmap-client.ts`: public `JmapClient` facade; re-exports JMAP types/helpers and keeps mailbox/read/attachment/query methods plus static path helpers.
   - `src/jmap-transport.ts`: JMAP types, `jmapFetch`, bounded response reader, `matchesIdentity`, and `PostSendCleanupError`.
@@ -32,6 +32,7 @@ Requires Node.js >=22 (CI tests 22, 24, 26). No formatter is configured.
   - `src/attachment-files.ts`: confined attachment path validation and fd-verified read/write helpers.
   - `src/jmap-authoring.ts`: Masked Email ownership/state checks, sender/signature resolution, send/draft flows, and post-send cleanup verification.
   - `src/jmap-mutations.ts`: single/bulk email mutation helpers.
+  - `src/jmap-memo.ts`: email memos (`set_memo`) represented as plain-text emails in the mailbox with role `memos`, linked to the target by `In-Reply-To` with keywords `$memo`/`$seen`.
   - `src/contacts-calendar.ts`: subclasses `JmapClient` for JMAP contacts (`ContactCard/*`, falling back to `AddressBook/get` only on unsupported-method errors; resolves `primaryAccounts['urn:ietf:params:jmap:contacts']`). Despite the filename, **calendars do not live here**.
   - `src/caldav-client.ts`: all calendar tools (CalDAV via `tsdav` + `rrule` for recurring-exception pruning), using the iCalendar parser/patcher in `src/ical-parse.ts` and `src/ical-patch.ts` (re-exported). Custom parser/patcher must preserve unknown properties, line endings, and folded continuation lines.
   - `src/webdav-files-client.ts`: `save_attachment_to_webdav` using low-level `tsdav` helpers (not `DAVClient`) with segment-validated relative paths under a server-configured HTTPS base URL.

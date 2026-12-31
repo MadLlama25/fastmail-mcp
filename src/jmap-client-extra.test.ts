@@ -1324,6 +1324,64 @@ describe('attachments on send', () => {
       () => client.resolveAttachments([{ blobId: 'B', localPath: 'a.txt' }]),
       /exactly one source/,
     );
+    await assert.rejects(
+      () => client.resolveAttachments([{ blobId: 'B', content: 'aGk=', name: 'x.txt' }]),
+      /exactly one source/,
+    );
+  });
+
+  it('uploadAttachmentSource uploads base64 content and returns blob metadata', async () => {
+    const client = makeUploadClient();
+    const fetchMock = mock.method(globalThis, 'fetch', async () => new Response(
+      JSON.stringify({ blobId: 'B-content', type: 'text/plain', size: 5 }), { status: 200 },
+    ));
+    try {
+      const out = await client.uploadAttachmentSource({ content: 'aGVsbG8=', name: 'notes.txt' });
+      assert.deepEqual(out, { blobId: 'B-content', name: 'notes.txt', type: 'text/plain', size: 5 });
+      const [, opts] = fetchMock.mock.calls[0].arguments;
+      assert.ok(opts);
+      assert.equal((opts.headers as Record<string, string>)['Content-Type'], 'text/plain');
+      assert.equal(Buffer.from(opts.body as Uint8Array).toString('utf8'), 'hello');
+    } finally { fetchMock.mock.restore(); }
+  });
+
+  it('resolveAttachments accepts the base64 content source', async () => {
+    const client = makeUploadClient();
+    const fetchMock = mock.method(globalThis, 'fetch', async () => new Response(
+      JSON.stringify({ blobId: 'B-c', type: 'application/pdf', size: 3 }), { status: 200 },
+    ));
+    try {
+      const parts = await client.resolveAttachments([{ content: 'YWJj', name: 'doc.pdf', type: 'application/pdf' }]);
+      assert.deepEqual(parts, [{ blobId: 'B-c', type: 'application/pdf', name: 'doc.pdf', disposition: 'attachment' }]);
+    } finally { fetchMock.mock.restore(); }
+  });
+
+  it('uploadAttachmentSource validates content, name, and upload limits before uploading', async () => {
+    const client = makeUploadClient();
+    const fetchMock = mock.method(globalThis, 'fetch', async () => { throw new Error('should not fetch'); });
+    try {
+      await assert.rejects(
+        () => client.uploadAttachmentSource({ content: 'aGk=' }),
+        /Attachment name is required/,
+      );
+      await assert.rejects(
+        () => client.uploadAttachmentSource({ content: 'not base64!!', name: 'x.txt' }),
+        /standard base64/,
+      );
+      await assert.rejects(
+        () => client.uploadAttachmentSource({ content: 'aGk=', name: 'bad\r\nname.txt' }),
+        /control characters/,
+      );
+      await assert.rejects(
+        () => client.uploadAttachmentSource({ content: Buffer.alloc(2048).toString('base64'), name: 'big.bin' }),
+        /upload limit/,
+      );
+      await assert.rejects(
+        () => client.uploadAttachmentSource({}),
+        /exactly one source/,
+      );
+      assert.equal(fetchMock.mock.calls.length, 0);
+    } finally { fetchMock.mock.restore(); }
   });
 
   it('sendEmail places attachments as the RFC 8621 convenience property, never bodyStructure', async () => {

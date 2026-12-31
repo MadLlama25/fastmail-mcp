@@ -138,7 +138,7 @@ You can install this server as an MCP Bundle (MCPB) for Claude Desktop using the
 
 3. Use any of the tools (e.g. `get_recent_emails`).
 
-## Available Tools (51 Default; 52 with `FASTMAIL_ENABLE_TEST_TOOLS`)
+## Available Tools (55 Default; 56 with `FASTMAIL_ENABLE_TEST_TOOLS`)
 
 **Response shape for list/search tools:** the query tools (`list_emails`, `list_emails_metadata`, `search_emails`, `search_emails_metadata`, `get_recent_emails`, `advanced_search`, `advanced_search_metadata`, `list_contacts`, `search_contacts`) return a `{"total", "items"}` JSON envelope — `total` is the server-reported match count, `items` the returned page. When the server reports no total, a bare array is returned. Email results include `mailboxIds` and resolved `mailboxPaths` (e.g. `["Gillhome.org/Catch-All"]`), strip invisible Fastmail padding characters from `preview` and collapse/trim whitespace, drop null/undefined fields, and omit internal `$x-*` keywords. When an unscoped search returns no results but matching messages exist in Trash/Spam, the envelope includes a `notes` array explaining how many were hidden and how to include them (`includeTrashSpam: true`).
 
@@ -168,13 +168,15 @@ Unknown tool parameters are rejected with `InvalidParams` rather than silently i
 - **get_email_metadata**: Get a specific email's metadata only (allowlisted headers, no body; includes `mailboxIds`/`mailboxPaths`)
   - Parameters: `emailId` (required)
 - **send_email**: Send an email (supports threading via optional `inReplyTo` and `references` headers)
-  - Parameters: `to` (required — array or comma-separated string), `cc` (optional array), `bcc` (optional array), `from` (optional), `mailboxId` (optional), `subject` (required), `textBody` (optional), `htmlBody` (optional), `inReplyTo` (optional array), `references` (optional array), `replyTo` (optional array), `attachments` (optional array — see [Email attachments on send](#email-attachments-on-send))
+  - Parameters: `to` (required — array or comma-separated string), `cc` (optional array), `bcc` (optional array), `from` (optional), `mailboxId` (optional), `subject` (required), `textBody` (optional), `htmlBody` (optional), `body` (optional Markdown by default; see [Markdown and plain-text bodies](#markdown-and-plain-text-bodies)), `format` (optional `"markdown"` or `"text"`), `inReplyTo` (optional array), `references` (optional array), `replyTo` (optional array), `attachments` (optional array — see [Email attachments on send](#email-attachments-on-send))
 - **reply_email**: Reply to an existing email with proper threading headers (automatically builds In-Reply-To and References). Set `send=false` to save as draft instead of sending.
-  - Parameters: `originalEmailId` (required), `to` (optional array, defaults to the original message's Reply-To address, then its sender), `cc` (optional array), `bcc` (optional array), `from` (optional), `textBody` (optional), `htmlBody` (optional), `send` (optional boolean, default: true; ambiguous values such as `"0"` are rejected instead of sending), `replyTo` (optional array), `attachments` (optional array — see [Email attachments on send](#email-attachments-on-send))
+  - Parameters: `originalEmailId` (required), `to` (optional array, defaults to the original message's Reply-To address, then its sender), `cc` (optional array), `bcc` (optional array), `from` (optional), `textBody` (optional), `htmlBody` (optional), `body` (optional Markdown by default), `format` (optional `"markdown"` or `"text"`), `replyAll` (optional boolean, default false; adds original To/Cc recipients, excluding your own identities and duplicates; ignored when an explicit `to` is supplied), `quoteOriginal` (optional boolean, default false; appends the original quoted below the reply — attribution line and `> ` prefixes in text, `<blockquote>` in HTML), `send` (optional boolean, default: true; ambiguous values such as `"0"` are rejected instead of sending), `replyTo` (optional array), `attachments` (optional array — see [Email attachments on send](#email-attachments-on-send))
+- **forward_email**: Forward an existing email: prefixes `Fwd: ` on the subject, quotes the original below an optional comment, and re-attaches the original attachments zero-copy unless `includeAttachments: false`. Set `send=false` to save as a draft instead of sending.
+  - Parameters: `originalEmailId` (required), `to` (required — array or comma-separated string), `cc` (optional array), `bcc` (optional array), `from` (optional), `body` (optional Markdown comment), `format` (optional `"markdown"` or `"text"`), `includeAttachments` (optional boolean, default true), `send` (optional boolean, default true), `replyTo` (optional array)
 - **create_draft**: Create an email draft (at least one of to/subject/body/attachments required; supports threading headers for reply drafts)
-  - Parameters: `to` (optional array), `cc` (optional array), `bcc` (optional array), `from` (optional), `mailboxId` (optional), `subject` (optional), `textBody` (optional), `htmlBody` (optional), `replyTo` (optional array), `inReplyTo` (optional array), `references` (optional array), `attachments` (optional array — see [Email attachments on send](#email-attachments-on-send))
+  - Parameters: `to` (optional array), `cc` (optional array), `bcc` (optional array), `from` (optional), `mailboxId` (optional), `subject` (optional), `textBody` (optional), `htmlBody` (optional), `body` (optional Markdown by default), `format` (optional `"markdown"` or `"text"`), `replyTo` (optional array), `inReplyTo` (optional array), `references` (optional array), `attachments` (optional array — see [Email attachments on send](#email-attachments-on-send))
 - **edit_draft**: Save an updated replacement before deleting the original draft — only provided fields change; existing keywords (flags/labels), attachments, and every body part of an untouched MIME type are preserved. If a body part cannot be retrieved for preservation, the edit is rejected before anything is written. Returns the replacement's new email ID. State checks reject concurrent changes; if saving succeeds but cleanup fails, the error includes the replacement ID. Inspect both drafts rather than automatically repeating the edit.
-  - Parameters: `emailId` (required), `to`, `cc`, `bcc`, `from`, `subject`, `textBody`, `htmlBody`, `replyTo`, `attachments` (all optional)
+  - Parameters: `emailId` (required), `to`, `cc`, `bcc`, `from`, `subject`, `textBody`, `htmlBody`, `body` (optional Markdown by default), `format` (optional `"markdown"` or `"text"`), `replyTo`, `attachments` (all optional)
 - **send_draft**: Send an existing draft. If the post-send move-to-Sent/draft-keyword cleanup cannot be confirmed, the tool returns a warning with the message ID; do not resend it.
   - Parameters: `emailId` (required)
 - **search_emails**: Search emails by content
@@ -191,6 +193,8 @@ Unknown tool parameters are rejected with `InvalidParams` rather than silently i
   - Parameters: `emailId` (required), `read` (default: true)
 - **pin_email**: Pin or unpin an email
   - Parameters: `emailId` (required), `pinned` (default: true)
+- **set_memo**: Set, replace, or clear the private memo attached to an email (Fastmail memos). Memos are stored as plain-text emails in the mailbox with role `memos`, linked by an `In-Reply-To` header to the target message ID with keywords `$memo` and `$seen`. Pass an empty or whitespace-only `memo` to clear. Requires the Memos mailbox to exist — open Memos in the Fastmail web app once if it has never been used.
+  - Parameters: `emailId` (required), `memo` (required string; empty clears)
 - **archive_email**: Archive an email — moves it and marks it read in one atomic step
   - Parameters: `emailId` (required), `targetMailboxId` (required)
 - **delete_email**: Delete an email (move to trash)
@@ -212,6 +216,8 @@ Unknown tool parameters are rejected with `InvalidParams` rather than silently i
 - **save_attachment_to_webdav**: Save an attachment directly to WebDAV cloud storage (Fastmail Files, Nextcloud, ...) without touching local disk
   - Parameters: `emailId` (required), `attachmentId` (required), `remotePath` (required, relative), `overwrite` (default false), `createParents` (default true)
   - The storage server and credentials come from `FASTMAIL_WEBDAV_*` env config; the tool only chooses the relative path beneath that base. Existing files are never replaced unless `overwrite: true`.
+- **upload_attachment**: Upload a local file or base64 content to Fastmail as a JMAP blob and return `{ blobId, name, type, size }`. Pass `{ blobId, name, type }` in the `attachments` array of any composing tool to reuse it (useful when the model client holds bytes but shares no local disk with the server).
+  - Parameters: exactly one of `localPath` (a file inside `FASTMAIL_DOWNLOAD_DIR`, same confinement as downloads) or `content` (standard base64, with `name`); optional `name` (filename override), `type` (MIME override)
 - **advanced_search**: Advanced email search with multiple criteria
   - Parameters: `query` (optional), `from` (optional), `to` (optional), `subject` (optional), `hasAttachment` (optional), `isUnread` (optional), `isPinned` (optional), `mailboxId` (optional), `requiredMailboxIds` (optional array — email must be in ALL of these), `excludeMailboxIds` (optional array — exclude emails in any of these), `after` (optional), `before` (optional), `limit` (default: 50, max: 100), `ascending` (optional, oldest first), `includeTrashSpam` (optional, default false)
   - Unscoped searches exclude **Trash and Spam** by default; set `includeTrashSpam: true` to include them. Explicit mailbox scopes (`mailboxId`/`requiredMailboxIds`) are honored as given.
@@ -261,21 +267,23 @@ Unknown tool parameters are rejected with `InvalidParams` rather than silently i
 ### Calendar Tools
 
 - **list_calendars**: List all calendars
-- **list_calendar_events**: List calendar events (core fields only — no participants for token efficiency)
-  - Parameters: `calendarId` (optional), `startDate` (optional, ISO 8601), `endDate` (optional, ISO 8601), `limit` (default: 50, max: 500)
+- **list_calendar_events**: List calendar events (core fields only — no participants for token efficiency). Pass `query` to search by topic across title, description, location, organizer, and participant names/emails (case-insensitive); the limit applies after filtering.
+  - Parameters: `calendarId` (optional), `startDate` (optional, ISO 8601), `endDate` (optional, ISO 8601), `query` (optional text filter), `limit` (default: 50, max: 500)
 - **get_calendar_event**: Get a specific calendar event by ID. Returns organizer and participants when available.
   - Parameters: `eventId` (required)
 - **create_calendar_event**: Create a new calendar event. Supports date-only (e.g. `2026-04-01`) for all-day events. DTEND is exclusive per RFC 5545 — a one-day event on April 1 needs `end: "2026-04-02"`. Optional `transparency` (`OPAQUE`/`TRANSPARENT`) sets the iCal TRANSP free/busy flag.
   - Parameters: `calendarId` (required), `title` (required), `description` (optional), `start` (required, ISO 8601 or date-only), `end` (required, ISO 8601 or date-only), `location` (optional), `transparency` (optional, `OPAQUE`/`TRANSPARENT`), `timeZone` (optional IANA name, e.g. `Europe/London`; tags local `start`/`end` with that TZID so the event keeps its wall-clock time across DST), `participants` (optional array of `{email, name?}`)
 - **update_calendar_event**: Patch an existing calendar event. Preserves all existing data (attendees, reminders, recurrence rules, etc.) not being changed. Omit a field to leave it unchanged; passing an empty or whitespace-only string for `title`, `description`, or `location` is rejected (it won't silently blank the property). To delete `description`, `location`, or `transparency`, list them in `clearFields`. Floating times (no Z/offset) preserve the original timezone. WARNING: providing `participants` replaces ALL existing attendee data; `participants: []` removes all attendees (and the now-orphaned ORGANIZER).
   - Parameters: `eventId` (required), `title`, `description`, `start`, `end`, `location`, `transparency` (`OPAQUE`/`TRANSPARENT`), `timeZone` (IANA name; applies to `start`/`end` passed in the same call), `participants` (array of `{email, name?}`), `clearFields` (array of `"description"`/`"location"`/`"transparency"` to delete), `confirmRecurring` (boolean)
+- **rsvp_event**: Respond to a calendar invitation by setting your attendee `PARTSTAT` (`accepted`, `declined`, or `tentative`) on the event. Your address defaults to the CalDAV username; pass `attendee` to override. Fails if you are only the organizer or no matching attendee exists. For recurring events this updates the series (master VEVENT), matching `update_calendar_event`.
+  - Parameters: `eventId` (required — UID or exact object URL), `response` (required — `accepted`, `declined`, or `tentative`), `attendee` (optional email override)
 - **delete_calendar_event**: Delete a calendar event by UID or exact object URL. If a UID matches events in multiple calendars the call is rejected as ambiguous; pass the exact URL to pick one. Deleting a recurring event removes the entire series and requires `confirmRecurring: true`.
   - Parameters: `eventId` (required)
 
 #### Calendar known limitations
 
-- **Recurring events**: Only "all events" modification is supported (master VEVENT). "This event only" or "this and future events" are not supported. Changing start/end on recurring events with exception overrides requires `confirmRecurring: true` — orphaned exceptions are pruned to prevent server errors. Deleting a recurring event also requires `confirmRecurring: true` because it removes the entire series.
-- **Attendee parameters**: RSVP, ROLE, CUTYPE and other attendee parameters are parsed on read but not settable on create/update — only `email` and `name` are accepted.
+- **Recurring events**: Only "all events" modification is supported (master VEVENT). "This event only" or "this and future events" are not supported. Changing start/end on recurring events with exception overrides requires `confirmRecurring: true` — orphaned exceptions are pruned to prevent server errors. Deleting a recurring event also requires `confirmRecurring: true` because it removes the entire series. `rsvp_event` likewise updates the series attendee status.
+- **Attendee parameters**: RSVP, ROLE, CUTYPE and other attendee parameters are parsed on read. `rsvp_event` sets `PARTSTAT` on an existing ATTENDEE line (preserving its other parameters and unknown properties); create/update still accept only `email` and `name`.
 
 ### Identity & Testing Tools
 
@@ -370,15 +378,26 @@ stops before mail creation or submission. If a later send step fails, the newly
 created identity may remain for reuse. No mask is created, enabled, disabled, or
 deleted by these tools.
 
+### Markdown and plain-text bodies
+
+Composing tools (`send_email`, `reply_email`, `forward_email`, `create_draft`, `edit_draft`) accept an optional `body` string plus `format`:
+
+- `format: "markdown"` (the default when `format` is omitted): `body` is converted with GFM Markdown into an HTML alternative, while the original Markdown text is kept as the plain-text alternative. Raw HTML in the Markdown is escaped (not emitted), and unsafe link/image schemes (`javascript:`, `data:`, ...) are dropped.
+- `format: "text"`: `body` is sent as plain text only.
+- `body` cannot be combined with `textBody`/`htmlBody`; omit `body` to use the explicit body fields as before.
+
+`reply_email` also accepts `replyAll` (adds original To/Cc recipients, excluding your own identities and duplicates) and `quoteOriginal` (appends the original quoted below your reply: an attribution line with `> ` prefixes in text, a `<blockquote>` in HTML). `forward_email` quotes the original below an optional comment, sets a `Fwd:` subject, and re-attaches original attachments by blob reference unless `includeAttachments: false`.
+
 ### Email attachments on send
 
-`send_email`, `create_draft`, `edit_draft`, and `reply_email` accept an `attachments` array. Each entry uses exactly one source:
+`send_email`, `create_draft`, `edit_draft`, `reply_email`, and `forward_email` accept an `attachments` array. Each entry uses exactly one source:
 
 - `{ "localPath": "report.pdf" }` — a file inside `FASTMAIL_DOWNLOAD_DIR` (same confinement as downloads)
+- `{ "content": "<standard base64>", "name": "report.pdf" }` — inline bytes uploaded to a JMAP blob (use when the file is not on this server's disk)
 - `{ "emailId": "...", "attachmentId": "..." }` — re-attach from an existing email (zero-copy: no bytes are transferred)
 - `{ "blobId": "...", "name": "...", "type": "..." }` — an already-uploaded JMAP blob
 
-Uploads respect the server's `maxSizeUpload` (~50 MB on Fastmail). Editing a draft preserves its existing attachments.
+`upload_attachment` uploads a local file or base64 content separately and returns `{ blobId, name, type, size }` for reuse as a `blobId` source. Uploads respect the server's `maxSizeUpload` (~50 MB on Fastmail). Editing a draft preserves its existing attachments.
 
 ### Identity signatures
 
@@ -386,7 +405,7 @@ Automatic signatures are disabled by default. To enable them, set `FASTMAIL_AUTO
 to `1`, `true`, `yes`, or `on` in the server's environment (Claude Desktop extension users
 can toggle **Automatic Email Signatures** in the extension settings).
 
-The descriptions of `send_email`, `reply_email`, `create_draft`, and `edit_draft` explicitly
+The descriptions of `send_email`, `reply_email`, `forward_email`, `create_draft`, and `edit_draft` explicitly
 state whether automatic signatures are enabled or disabled. When enabled, the server adds a
 signature only if the resolved sending JMAP identity (RFC 8621 §6.1) has a nonblank signature
 configured for that body part's format.
@@ -435,6 +454,8 @@ src/
 ├── webdav-files-client.ts # WebDAV file storage client (save_attachment_to_webdav)
 ├── url-validation.ts      # Base-URL allowlist / HTTPS validation
 ├── coerce.ts              # Input coercion helpers
+├── markdown.ts            # Markdown body conversion (marked) for composing tools
+├── jmap-memo.ts           # Email memos (set_memo) via JMAP
 ├── signature.ts           # Identity signature application (textSignature / htmlSignature)
 └── *.test.ts              # Unit tests (colocated)
 ```
@@ -517,7 +538,7 @@ delete data, or overwrite files. Defenses in this server:
   `on` (MCPB users: toggle **Require Confirmation**). When enabled, the following tools
   require `confirm: true`; missing, false, or ambiguous values are rejected with
   `InvalidParams` before any network call:
-  - `send_email`, `send_draft`, and `reply_email` when it sends (`send: false` draft
+  - `send_email`, `send_draft`, `forward_email`, and `reply_email` when it sends (`send: false` draft
     saves do not require it)
   - `delete_email`, `bulk_delete`, `delete_contact`, `delete_calendar_event`
   - `test_bulk_operations` when `dryRun: false`

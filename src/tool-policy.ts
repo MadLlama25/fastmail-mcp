@@ -69,6 +69,7 @@ const ADDITIVE_TOOLS = [
   'create_draft',
   'create_contact',
   'create_calendar_event',
+  'upload_attachment',
 ];
 
 const ADDITIVE_IDEMPOTENT_TOOLS = [
@@ -78,11 +79,14 @@ const ADDITIVE_IDEMPOTENT_TOOLS = [
   'bulk_mark_read',
   'bulk_pin',
   'bulk_add_labels',
+  'set_memo',
+  'rsvp_event',
 ];
 
 const DESTRUCTIVE_TOOLS = [
   'send_email',
   'reply_email',
+  'forward_email',
   'edit_draft',
   'send_draft',
   'update_contact',
@@ -115,6 +119,7 @@ export const TOOL_ANNOTATIONS: Record<string, ToolAnnotations> = Object.fromEntr
 export const CONFIRM_GATED_TOOLS: ReadonlySet<string> = new Set([
   'send_email',
   'reply_email',
+  'forward_email',
   'send_draft',
   'delete_email',
   'bulk_delete',

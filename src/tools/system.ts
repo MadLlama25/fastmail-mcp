@@ -55,8 +55,8 @@ export async function handleSystemTool(name: string, args: any, ctx: ToolContext
         email: {
           available: true,
           functions: [
-            'list_mailboxes', 'get_mailbox_by_name', 'create_mailbox', 'list_emails', 'list_emails_metadata', 'get_email', 'get_email_metadata', 'send_email', 'reply_email',
-            'create_draft', 'edit_draft', 'send_draft', 'search_emails', 'search_emails_metadata',
+            'list_mailboxes', 'get_mailbox_by_name', 'create_mailbox', 'list_emails', 'list_emails_metadata', 'get_email', 'get_email_metadata', 'send_email', 'reply_email', 'forward_email',
+            'create_draft', 'edit_draft', 'send_draft', 'upload_attachment', 'set_memo', 'search_emails', 'search_emails_metadata',
             'get_recent_emails', 'mark_email_read', 'pin_email', 'delete_email', 'move_email', 'archive_email',
             'get_email_attachments', 'download_attachment', 'advanced_search', 'advanced_search_metadata', 'get_thread', 'get_thread_metadata',
             'get_mailbox_stats', 'get_account_summary', 'bulk_mark_read', 'bulk_pin', 'bulk_move', 'bulk_delete',
@@ -86,7 +86,7 @@ export async function handleSystemTool(name: string, args: any, ctx: ToolContext
         },
         calendar: {
           available: calendarAvailable,
-          functions: ['list_calendars', 'list_calendar_events', 'get_calendar_event', 'create_calendar_event', 'update_calendar_event', 'delete_calendar_event'],
+          functions: ['list_calendars', 'list_calendar_events', 'get_calendar_event', 'create_calendar_event', 'update_calendar_event', 'rsvp_event', 'delete_calendar_event'],
           note: calendarNote,
           enablementGuide: calendarAvailable ? null : {
             steps: [

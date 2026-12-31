@@ -17,7 +17,7 @@ export function getCalendarToolDefinitions(): any[] {
     },
     {
       name: 'list_calendar_events',
-      description: 'List events from a calendar. Supply both startDate and endDate to expand recurring series into dated occurrences (including exceptions). With either bound missing, results remain series-level. Occurrences share the series id/url; recurrenceId identifies the original occurrence time, not a separate editable event.',
+      description: 'List events from a calendar. Supply both startDate and endDate to expand recurring series into dated occurrences (including exceptions). With either bound missing, results remain series-level. Occurrences share the series id/url; recurrenceId identifies the original occurrence time, not a separate editable event. Pass query to filter by text in the title, description, location, organizer, or participants (case-insensitive).',
       inputSchema: {
         type: 'object',
         properties: {
@@ -32,6 +32,10 @@ export function getCalendarToolDefinitions(): any[] {
           endDate: {
             type: 'string',
             description: 'Filter events ending before this date (ISO 8601, e.g. 2026-03-30T00:00:00Z)',
+          },
+          query: {
+            type: 'string',
+            description: 'Case-insensitive text filter matched against title, description, location, organizer, and participant names/emails (optional)',
           },
           limit: {
             type: 'number',
@@ -175,6 +179,29 @@ export function getCalendarToolDefinitions(): any[] {
       },
     },
     {
+      name: 'rsvp_event',
+      description: 'Respond to a calendar invitation by setting your attendee PARTSTAT (accepted, declined, or tentative) on the event. Your attendee address defaults to the CalDAV username; pass attendee to override it. For recurring events this updates the series (master event), matching update_calendar_event. Fails if you are only the organizer or no matching attendee exists.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          eventId: {
+            type: 'string',
+            description: 'UID of the event to respond to, or its exact calendar object URL when the UID is ambiguous',
+          },
+          response: {
+            type: 'string',
+            enum: ['accepted', 'declined', 'tentative'],
+            description: 'Your response: accepted, declined, or tentative',
+          },
+          attendee: {
+            type: 'string',
+            description: 'Email address of your ATTENDEE line (optional, defaults to FASTMAIL_CALDAV_USERNAME)',
+          },
+        },
+        required: ['eventId', 'response'],
+      },
+    },
+    {
       name: 'delete_calendar_event',
       description: 'Delete a calendar event by UID or exact object URL. Ambiguous UIDs that exist in multiple calendars are rejected — pass the exact event URL to choose one. Deleting a recurring event removes the entire series and requires confirmRecurring: true.',
       inputSchema: {
@@ -210,12 +237,12 @@ export async function handleCalendarTool(name: string, args: any, ctx: ToolConte
     }
 
     case 'list_calendar_events': {
-      const { calendarId, limit, startDate, endDate } = args as any;
+      const { calendarId, limit, startDate, endDate, query } = args as any;
       const davClient = ctx.getCalDAVClient();
       if (!davClient) {
         throw new ProtocolError(ProtocolErrorCode.InvalidRequest, CALDAV_NOT_CONFIGURED);
       }
-      const events = await davClient.getCalendarEvents(calendarId, clampLimit(limit, 50, 500), startDate, endDate);
+      const events = await davClient.getCalendarEvents(calendarId, clampLimit(limit, 50, 500), startDate, endDate, query);
       return jsonResult(events);
     }
 
@@ -269,6 +296,22 @@ export async function handleCalendarTool(name: string, args: any, ctx: ToolConte
       };
       await davClient.updateCalendarEvent(eventId, fields);
       return textResult(`Calendar event updated. Event ID: ${eventId}`);
+    }
+
+    case 'rsvp_event': {
+      const { eventId, response, attendee } = args as any;
+      if (!eventId) {
+        throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'eventId is required');
+      }
+      if (response === undefined || response === null || response === '') {
+        throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'response is required (accepted, declined, or tentative)');
+      }
+      const davClient = ctx.getCalDAVClient();
+      if (!davClient) {
+        throw new ProtocolError(ProtocolErrorCode.InvalidRequest, CALDAV_NOT_CONFIGURED);
+      }
+      const result = await davClient.rsvpEvent(eventId, response, attendee);
+      return textResult(`RSVP recorded: ${result.response} for ${result.attendee} on event ${eventId}`);
     }
 
     case 'delete_calendar_event': {
