@@ -65,6 +65,11 @@ describe('hasHtmlSignature', () => {
   it('accepts a link-only signature', () => {
     assert.equal(hasHtmlSignature('<div><a href="https://example.com"></a></div>'), true);
   });
+
+  it('treats unclosed tag markup as empty rather than visible text', () => {
+    assert.equal(hasHtmlSignature('<div><span'), false);
+    assert.equal(hasHtmlSignature('<div><span><b></b></span></div>'), false);
+  });
 });
 
 describe('appendTextSignature', () => {
