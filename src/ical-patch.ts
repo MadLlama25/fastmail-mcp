@@ -1,6 +1,7 @@
 import {
   detectLineEnding,
   extractVEvent,
+  findValueBoundary,
   formatICalDate,
   isFoldedContinuation,
   parseAllICalProperties,
@@ -485,6 +486,157 @@ export function validateClearFields(clearFields: string[] | undefined, allowed: 
  * Validate an email address for use in ATTENDEE lines.
  * Prevents iCal property injection via malicious email values.
  */
+export type RsvpStatus = 'ACCEPTED' | 'DECLINED' | 'TENTATIVE';
+
+/** Normalize a caller-supplied RSVP response to an RFC 5545 PARTSTAT value. */
+export function normalizeRsvpStatus(value: unknown): RsvpStatus {
+  if (typeof value !== 'string') {
+    throw new Error('response is required and must be one of: accepted, declined, tentative');
+  }
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'accepted' || normalized === 'accept') return 'ACCEPTED';
+  if (normalized === 'declined' || normalized === 'decline') return 'DECLINED';
+  if (normalized === 'tentative') return 'TENTATIVE';
+  throw new Error(`Invalid RSVP response: ${value}. Expected accepted, declined, or tentative`);
+}
+
+type LogicalLine = { start: number; end: number; text: string };
+
+/** Collect logical (unfolded) content lines, remembering their physical span. */
+function logicalLines(lines: string[]): LogicalLine[] {
+  const result: LogicalLine[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (isFoldedContinuation(lines[i])) continue;
+    let text = lines[i];
+    let end = i;
+    while (end + 1 < lines.length && isFoldedContinuation(lines[end + 1])) {
+      end++;
+      text += lines[end].slice(1);
+    }
+    result.push({ start: i, end, text });
+  }
+  return result;
+}
+
+function extractMailto(line: string): string {
+  const boundary = findValueBoundary(line);
+  if (boundary < 0) return '';
+  return line.slice(boundary + 1).trim().replace(/^mailto:/i, '');
+}
+
+function setPartStatParameter(line: string, status: RsvpStatus): string {
+  const boundary = findValueBoundary(line);
+  const head = boundary >= 0 ? line.slice(0, boundary) : line;
+  const value = boundary >= 0 ? line.slice(boundary) : '';
+
+  // Split the parameter section on semicolons outside quoted strings.
+  const segments: string[] = [];
+  let current = '';
+  let inQuote = false;
+  for (const ch of head) {
+    if (ch === '"') {
+      inQuote = !inQuote;
+      current += ch;
+    } else if (ch === ';' && !inQuote) {
+      segments.push(current);
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  segments.push(current);
+
+  let replaced = false;
+  const updated = segments.map((segment, index) => {
+    if (index === 0) return segment; // property name
+    const eq = segment.indexOf('=');
+    const name = (eq >= 0 ? segment.slice(0, eq) : segment).trim().toUpperCase();
+    if (name === 'PARTSTAT') {
+      replaced = true;
+      return 'PARTSTAT=' + status;
+    }
+    return segment;
+  });
+  if (!replaced) updated.push('PARTSTAT=' + status);
+  return updated.join(';') + value;
+}
+
+/**
+ * Set the PARTSTAT parameter on the ATTENDEE line matching `attendeeEmail`
+ * within the first VEVENT, preserving every other property, parameter, fold,
+ * and line ending in the calendar object. Throws when no attendee matches or
+ * when the address is only the ORGANIZER.
+ */
+export function setAttendeePartStat(icalData: string, attendeeEmail: string, status: RsvpStatus): string {
+  if (!icalData) throw new Error('setAttendeePartStat: empty input');
+  const target = attendeeEmail.trim().toLowerCase();
+  if (!target) throw new Error('attendee email is required');
+
+  const lineEnding = detectLineEnding(icalData);
+  const lines = icalData.split(/\r?\n/);
+
+  const veventStart = lines.findIndex((l) => !isFoldedContinuation(l) && l.trim() === 'BEGIN:VEVENT');
+  if (veventStart === -1) throw new Error('setAttendeePartStat: BEGIN:VEVENT not found');
+  let veventEnd = -1;
+  let depth = 0;
+  for (let i = veventStart; i < lines.length; i++) {
+    if (isFoldedContinuation(lines[i])) continue;
+    const trimmed = lines[i].trim();
+    if (trimmed.startsWith('BEGIN:')) depth++;
+    if (trimmed.startsWith('END:')) {
+      depth--;
+      if (depth === 0) {
+        veventEnd = i;
+        break;
+      }
+    }
+  }
+  if (veventEnd === -1) throw new Error('setAttendeePartStat: END:VEVENT not found');
+
+  const inner = logicalLines(lines.slice(veventStart + 1, veventEnd));
+  const attendees: string[] = [];
+  let organizerEmail: string | undefined;
+  let nestDepth = 0;
+  const replacements: Array<{ start: number; end: number; text: string }> = [];
+
+  for (const entry of inner) {
+    const text = entry.text;
+    const trimmed = text.trim();
+    if (trimmed.startsWith('BEGIN:')) { nestDepth++; continue; }
+    if (trimmed.startsWith('END:')) { nestDepth--; continue; }
+    if (nestDepth > 0) continue;
+    if (/^ATTENDEE(?:[;:]|$)/i.test(text)) {
+      const email = extractMailto(text);
+      attendees.push(email);
+      if (email.toLowerCase() === target) {
+        replacements.push({
+          start: entry.start + veventStart + 1,
+          end: entry.end + veventStart + 1,
+          text: setPartStatParameter(text, status),
+        });
+      }
+    } else if (/^ORGANIZER(?:[;:]|$)/i.test(text)) {
+      organizerEmail = extractMailto(text);
+    }
+  }
+
+  if (replacements.length === 0) {
+    if (organizerEmail && organizerEmail.toLowerCase() === target) {
+      throw new Error(`You are the organizer (${attendeeEmail}); there is no attendee response to update.`);
+    }
+    const known = attendees.filter(Boolean);
+    const hint = known.length > 0 ? ` Event attendees: ${known.join(', ')}` : ' The event has no attendees.';
+    throw new Error(`No ATTENDEE matches '${attendeeEmail}'.${hint}`);
+  }
+
+  // Apply from the bottom up so earlier indices stay valid.
+  for (const replacement of replacements.sort((a, b) => b.start - a.start)) {
+    const folded = foldICalLine(replacement.text, lineEnding).split(/\r?\n/);
+    lines.splice(replacement.start, replacement.end - replacement.start + 1, ...folded);
+  }
+  return lines.join(lineEnding);
+}
+
 export function validateAttendeeEmail(email: string): void {
   if (!email || typeof email !== 'string') {
     throw new Error('Participant email is required');

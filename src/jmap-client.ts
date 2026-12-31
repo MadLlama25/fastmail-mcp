@@ -22,8 +22,10 @@ import {
 import {
   DEFAULT_DOWNLOADS_DIR,
   MIME_BY_EXT,
+  decodeBase64Content,
   readConfinedFile,
   safeWritePath,
+  validateAttachmentName,
   validateReadPath,
   validateSavePath,
   writeNewConfinedFile,
@@ -51,6 +53,7 @@ import {
   pinEmail as pinEmailOp,
   removeLabels as removeLabelsOp,
 } from './jmap-mutations.js';
+import { type SetMemoResult, setMemo as setMemoOp } from './jmap-memo.js';
 
 export type {
   AttachmentInput,
@@ -593,6 +596,15 @@ export class JmapClient {
     return createDraftOp(this.authoringHost(), email);
   }
 
+  /** Set or clear the private memo attached to an email. */
+  async setMemo(emailId: string, memo: string): Promise<SetMemoResult> {
+    return setMemoOp(
+      { ...this.mutationHost(), getIdentities: () => this.getIdentities() },
+      emailId,
+      memo,
+    );
+  }
+
   async updateDraft(emailId: string, updates: Parameters<typeof updateDraftOp>[2]): Promise<string> {
     return updateDraftOp(this.authoringHost(), emailId, updates);
   }
@@ -897,18 +909,63 @@ export class JmapClient {
   }
 
   /**
+   * Upload a single local-path or base64-content attachment source to a JMAP
+   * blob and return the blob reference fields. Shared by resolveAttachments and
+   * the upload_attachment tool.
+   */
+  async uploadAttachmentSource(
+    input: { localPath?: string; content?: string; name?: string; type?: string },
+    downloadDir?: string,
+  ): Promise<{ blobId: string; name: string; type: string; size: number }> {
+    const sources = [input.localPath, input.content].filter((v) => v != null).length;
+    if (sources !== 1) {
+      throw new Error('Attachment upload requires exactly one source: localPath or content (base64)');
+    }
+    let buffer: Buffer;
+    let name: string;
+    let extSource: string;
+    if (input.content != null) {
+      name = validateAttachmentName(input.name ?? '');
+      buffer = decodeBase64Content(input.content);
+      if (buffer.length > DEFAULT_MAX_ATTACHMENT_BYTES) {
+        throw new Error(`Attachment content is ${buffer.length} bytes; attachment uploads are limited to ${DEFAULT_MAX_ATTACHMENT_BYTES} bytes`);
+      }
+      extSource = name;
+    } else {
+      const canonical = await JmapClient.validateReadPath(input.localPath!, downloadDir);
+      const session = await this.getSession();
+      const maxUpload = session.capabilities?.['urn:ietf:params:jmap:core']?.maxSizeUpload;
+      const st = await stat(canonical);
+      if (st.size > DEFAULT_MAX_ATTACHMENT_BYTES) {
+        throw new Error(`Attachment file is ${st.size} bytes; local attachment reads are limited to ${DEFAULT_MAX_ATTACHMENT_BYTES} bytes`);
+      }
+      if (typeof maxUpload === 'number' && st.size > maxUpload) {
+        throw new Error(`Attachment is ${st.size} bytes; the server's upload limit is ${maxUpload} bytes`);
+      }
+      buffer = await JmapClient.readConfinedFile(canonical, downloadDir);
+      name = input.name ? validateAttachmentName(input.name) : validateAttachmentName(basename(canonical));
+      extSource = canonical;
+    }
+    const ext = extSource.split('.').pop()?.toLowerCase() ?? '';
+    const type = input.type || JmapClient.MIME_BY_EXT[ext] || 'application/octet-stream';
+    const uploaded = await this.uploadBlob(buffer, type);
+    return { blobId: uploaded.blobId, name, type, size: uploaded.size ?? buffer.length };
+  }
+
+  /**
    * Resolve tool-facing attachment inputs to RFC 8621 attachment parts.
    * Exactly one source per entry:
    *  - { localPath }             file confined to the download directory
+   *  - { content, name }         standard base64 uploaded to a blob
    *  - { emailId, attachmentId } zero-copy reuse of an existing attachment's blob
    *  - { blobId, name, type }    a blob already uploaded to this account
    */
   async resolveAttachments(inputs: AttachmentInput[], downloadDir?: string): Promise<any[]> {
     const parts: any[] = [];
     for (const input of inputs) {
-      const sources = [input.localPath, input.emailId, input.blobId].filter((v) => v != null).length;
+      const sources = [input.localPath, input.content, input.emailId, input.blobId].filter((v) => v != null).length;
       if (sources !== 1) {
-        throw new Error('Each attachment must specify exactly one source: localPath, emailId+attachmentId, or blobId');
+        throw new Error('Each attachment must specify exactly one source: localPath, content, emailId+attachmentId, or blobId');
       }
       if (input.blobId) {
         parts.push({
@@ -929,24 +986,19 @@ export class JmapClient {
           disposition: 'attachment',
         });
       } else {
-        const canonical = await JmapClient.validateReadPath(input.localPath!, downloadDir);
-        const session = await this.getSession();
-        const maxUpload = session.capabilities?.['urn:ietf:params:jmap:core']?.maxSizeUpload;
-        const st = await stat(canonical);
-        if (st.size > DEFAULT_MAX_ATTACHMENT_BYTES) {
-          throw new Error(`Attachment file is ${st.size} bytes; local attachment reads are limited to ${DEFAULT_MAX_ATTACHMENT_BYTES} bytes`);
-        }
-        if (typeof maxUpload === 'number' && st.size > maxUpload) {
-          throw new Error(`Attachment is ${st.size} bytes; the server's upload limit is ${maxUpload} bytes`);
-        }
-        const buffer = await JmapClient.readConfinedFile(canonical, downloadDir);
-        const ext = canonical.split('.').pop()?.toLowerCase() ?? '';
-        const type = input.type || JmapClient.MIME_BY_EXT[ext] || 'application/octet-stream';
-        const uploaded = await this.uploadBlob(buffer, type);
+        const uploaded = await this.uploadAttachmentSource(
+          {
+            ...(input.localPath != null ? { localPath: input.localPath } : {}),
+            ...(input.content != null ? { content: input.content } : {}),
+            ...(input.name != null ? { name: input.name } : {}),
+            ...(input.type != null ? { type: input.type } : {}),
+          },
+          downloadDir,
+        );
         parts.push({
           blobId: uploaded.blobId,
-          type,
-          name: input.name || basename(canonical),
+          type: uploaded.type,
+          name: uploaded.name,
           disposition: 'attachment',
         });
       }

@@ -23,6 +23,28 @@ function allowedDirFor(downloadDir?: string): string {
 }
 
 /**
+ * Decode a standard-base64 attachment payload. Buffer.from is lenient and
+ * silently skips invalid characters, so validate the shape first and reject
+ * malformed or non-base64 input outright.
+ */
+export function decodeBase64Content(content: string): Buffer {
+  if (typeof content !== 'string') throw new Error('Attachment content must be a base64 string');
+  const normalized = content.replace(/\s+/g, '');
+  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(normalized)) {
+    throw new Error('Attachment content must be standard base64');
+  }
+  return Buffer.from(normalized, 'base64');
+}
+
+/** Reject empty or header-unsafe attachment names. */
+export function validateAttachmentName(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) throw new Error('Attachment name is required');
+  if (/[\r\n\0]/.test(trimmed)) throw new Error('Attachment name contains control characters');
+  return trimmed;
+}
+
+/**
  * On Linux, resolve the opened descriptor's real path via /proc/self/fd and
  * require it to stay under the canonical allowed directory. Catches an
  * intermediate directory swapped for a symlink between the path-based check

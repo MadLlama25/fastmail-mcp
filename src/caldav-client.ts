@@ -30,6 +30,7 @@ import {
   formatDateTimeProperty,
   insertBeforeEndVEvent,
   isDateOnlyProperty,
+  normalizeRsvpStatus,
   normalizeTimeZone,
   normalizeTransparency,
   quoteParamValue,
@@ -39,11 +40,13 @@ import {
   replaceICalProperty,
   requireNonEmpty,
   resolveDisplayName,
+  setAttendeePartStat,
   toICalUTC,
   validateAttendeeEmail,
   validateClearFields,
   validateDateConsistency,
   validateDateTimeOrder,
+  type RsvpStatus,
 } from './ical-patch.js';
 
 export * from './ical-parse.js';
@@ -82,6 +85,18 @@ async function assertDavOk(resp: unknown, action: string): Promise<void> {
     }
     throw new Error(`Failed to ${action}: server rejected the request${detail}`);
   }
+}
+
+function eventMatchesQuery(event: CalendarEvent, needle: string): boolean {
+  const fields: Array<string | undefined> = [
+    event.title,
+    event.description,
+    event.location,
+    event.organizer?.name,
+    event.organizer?.email,
+    ...(event.participants ?? []).flatMap((participant) => [participant.name, participant.email]),
+  ];
+  return fields.some((value) => typeof value === 'string' && value.toLowerCase().includes(needle));
 }
 
 export class CalDAVCalendarClient {
@@ -127,7 +142,7 @@ export class CalDAVCalendarClient {
       }));
   }
 
-  async getCalendarEvents(calendarId?: string, limit: number = 50, startDate?: string, endDate?: string): Promise<CalendarEvent[]> {
+  async getCalendarEvents(calendarId?: string, limit: number = 50, startDate?: string, endDate?: string, query?: string): Promise<CalendarEvent[]> {
     const client = await this.getClient();
 
     if (!this.calendars) {
@@ -156,13 +171,20 @@ export class CalDAVCalendarClient {
 
     if (expandOccurrences) fetchOptions.expand = true;
 
+    const needle = typeof query === 'string' ? query.trim().toLowerCase() : '';
     const allEvents: CalendarEvent[] = [];
     for (const cal of targetCalendars) {
       const objects = await client.fetchCalendarObjects({ calendar: cal, ...fetchOptions });
       for (const obj of objects) {
         if (!expandOccurrences) {
           // Preserve the historical series-level result for unbounded queries.
-          allEvents.push(parseCalendarObject(obj));
+          const event = parseCalendarObject(obj);
+          // The returned event stays core-fields-only; parse a separate copy
+          // with participants when a text query may match an attendee.
+          if (needle && !eventMatchesQuery(parseCalendarObject(obj, { includeParticipants: true }), needle)) {
+            continue;
+          }
+          allEvents.push(event);
           continue;
         }
         // RFC 4791 section 9.6.5: the server applies RRULE/RDATE/EXDATE and
@@ -176,6 +198,9 @@ export class CalDAVCalendarClient {
           const status = parseICalValue(vevent, 'STATUS');
           if (status?.toUpperCase() === 'CANCELLED') continue;
           const event = parseCalendarObject({ ...obj, data: vevent });
+          if (needle && !eventMatchesQuery(parseCalendarObject({ ...obj, data: vevent }, { includeParticipants: true }), needle)) {
+            continue;
+          }
           const recurrenceId = formatICalDate(parseICalValue(vevent, 'RECURRENCE-ID'));
           if (recurrenceId) event.recurrenceId = recurrenceId;
           if (status) event.status = status;
@@ -658,6 +683,43 @@ export class CalDAVCalendarClient {
     await assertDavOk(updateResp, 'update calendar event');
 
     return existingUid;
+  }
+
+  /**
+   * Respond to a calendar invitation by setting the PARTSTAT parameter on the
+   * matching ATTENDEE line. For recurring events this updates the series
+   * (master VEVENT), matching update_calendar_event's series-level behaviour.
+   */
+  async rsvpEvent(
+    eventId: string,
+    response: unknown,
+    attendee?: string,
+  ): Promise<{ eventId: string; attendee: string; response: RsvpStatus }> {
+    const status = normalizeRsvpStatus(response);
+    const attendeeEmail = (typeof attendee === 'string' && attendee.trim() ? attendee : this.config.username)?.trim();
+    if (!attendeeEmail) {
+      throw new Error('attendee email is required (set FASTMAIL_CALDAV_USERNAME or pass attendee)');
+    }
+    const client = await this.getClient();
+    const obj = await this.findCalendarObjectByUID(eventId);
+    if (!obj) {
+      throw new Error(`Calendar event not found: ${eventId}`);
+    }
+    if (!obj.data || !obj.data.includes('BEGIN:VEVENT')) {
+      throw new Error('Cannot respond to event: no iCal data found');
+    }
+
+    const normalizedData = normalizeMasterVEventFirst(obj.data);
+    let data = setAttendeePartStat(normalizedData, attendeeEmail, status);
+    const now = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+    data = replaceICalProperty(data, 'DTSTAMP', `DTSTAMP:${now}`);
+    data = replaceICalProperty(data, 'LAST-MODIFIED', `LAST-MODIFIED:${now}`);
+
+    obj.data = data;
+    const updateResp = await client.updateCalendarObject({ calendarObject: obj });
+    await assertDavOk(updateResp, 'update calendar event RSVP');
+
+    return { eventId, attendee: attendeeEmail, response: status };
   }
 
   async deleteCalendarEvent(eventId: string, confirmRecurring: boolean = false): Promise<void> {

@@ -126,11 +126,13 @@ export interface QueryResult<T = any> {
 }
 
 /**
- * Tool-facing attachment source. Exactly one of localPath, emailId(+attachmentId),
- * or blobId must be set; name/type optionally override the inferred values.
+ * Tool-facing attachment source. Exactly one of localPath, content (standard
+ * base64, requires name), emailId(+attachmentId), or blobId must be set;
+ * name/type optionally override the inferred values.
  */
 export interface AttachmentInput {
   localPath?: string;
+  content?: string;
   emailId?: string;
   attachmentId?: string;
   blobId?: string;
