@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { DAVClient, DAVCalendar, DAVCalendarObject } from 'tsdav';
 import { noRedirectFetch } from './safe-fetch.js';
 // rrule is used for RRULE expansion when detecting orphaned exception VEVENTs
@@ -260,7 +261,7 @@ export class CalDAVCalendarClient {
       throw new Error(`Calendar not found: ${event.calendarId}`);
     }
 
-    const uid = `${Date.now()}-${Math.random().toString(36).slice(2)}@fastmail-mcp`;
+    const uid = `${Date.now()}-${randomUUID()}@fastmail-mcp`;
     const now = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
 
     // Format start/end with all-day event support

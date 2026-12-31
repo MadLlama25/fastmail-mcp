@@ -34,6 +34,26 @@ export function hasTextSignature(signature?: string | null): boolean {
 }
 
 /**
+ * Collect the text outside HTML tags with a single forward pass. This is only
+ * used to decide whether a signature renders any visible content, never to
+ * sanitize output, so it deliberately avoids regex tag-stripping.
+ */
+function textOutsideTags(html: string): string {
+  let text = '';
+  let inTag = false;
+  for (const ch of html) {
+    if (ch === '<') {
+      inTag = true;
+    } else if (ch === '>' && inTag) {
+      inTag = false;
+    } else if (!inTag) {
+      text += ch;
+    }
+  }
+  return text;
+}
+
+/**
  * An HTML signature is empty when it renders as nothing. Fastmail stores
  * `<div><br></div><div><br></div>` for identities whose signature was never set,
  * and appending that to every message would be pure noise.
@@ -41,7 +61,7 @@ export function hasTextSignature(signature?: string | null): boolean {
 export function hasHtmlSignature(signature?: string | null): boolean {
   if (typeof signature !== 'string' || signature.trim() === '') return false;
   if (CONTENTFUL_HTML_TAG.test(signature)) return true;
-  return signature.replace(/<[^>]*>/g, '').replace(HTML_SPACE_ENTITY, ' ').trim() !== '';
+  return textOutsideTags(signature).replace(HTML_SPACE_ENTITY, ' ').trim() !== '';
 }
 
 // Keep whitespace matching on one line so blank lines before a quote stay out of it.

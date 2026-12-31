@@ -2115,6 +2115,27 @@ describe('CalDAVCalendarClient.createCalendarEvent with participants', () => {
     assert.ok(ical.includes('ATTENDEE;CN=Bob:mailto:bob@example.com'));
   });
 
+  it('generates a distinct RFC 4122 UID for each created event', async () => {
+    const { client, mockDAVClient } = createMockedCreateClient();
+    const base = {
+      calendarId: 'Personal',
+      title: 'Test',
+      start: '2026-04-07T14:00:00Z',
+      end: '2026-04-07T15:00:00Z',
+    };
+    await client.createCalendarEvent(base);
+    await client.createCalendarEvent(base);
+
+    const uids = mockDAVClient.createCalendarObject.mock.calls.map(call =>
+      call.arguments[0].iCalString.split('\r\n').find((line: string) => line.startsWith('UID:'))?.slice(4)
+    );
+    assert.equal(uids.length, 2);
+    for (const uid of uids) {
+      assert.match(uid ?? '', /^\d+-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}@fastmail-mcp$/);
+    }
+    assert.notEqual(uids[0], uids[1]);
+  });
+
   it('does not include ATTENDEE/ORGANIZER when no participants', async () => {
     const { client, mockDAVClient } = createMockedCreateClient();
     await client.createCalendarEvent({
