@@ -213,7 +213,7 @@ describe('masked authoring through MCP tools', () => {
     assert.deepEqual(draft.to, [{ email: 'recipient@example.com' }]);
     const ownershipRead = calls.find(call => call.method === 'MaskedEmail/get');
     assert.equal(ownershipRead.args.accountId, 'account');
-    assert.ok(ownershipRead.using.includes(MASKED_CAPABILITY));
+    assert.ok(ownershipRead.using.some((capability: string) => capability === MASKED_CAPABILITY));
     assert.equal(calls.some(call => call.method === 'Identity/set'), false);
   });
 
