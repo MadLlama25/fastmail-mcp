@@ -190,7 +190,9 @@ describe('filesAvailabilitySection', () => {
     const s = filesAvailabilitySection(false);
     assert.equal(s.available, false);
     assert.match(s.note, /not configured/);
-    assert.ok(s.enablementGuide && s.enablementGuide.steps.some((x) => x.includes('myfiles.fastmail.com')));
+    const urlStep = s.enablementGuide?.steps.find((step) => step.includes('FASTMAIL_WEBDAV_URL=')) ?? '';
+    const exampleUrl = urlStep.split('FASTMAIL_WEBDAV_URL=')[1]?.trim();
+    assert.equal(new URL(exampleUrl ?? '').hostname, 'myfiles.fastmail.com');
   });
 
   it('configured-but-broken reports unavailable with the error, not a throw', () => {
