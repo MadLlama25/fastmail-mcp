@@ -94,6 +94,23 @@ describe('tool annotations', () => {
     }
   });
 
+  it('gates every destructive-annotated tool behind the confirmation gate', async () => {
+    for (const [name, ann] of Object.entries(TOOL_ANNOTATIONS)) {
+      if (ann.destructiveHint) {
+        assert.ok(CONFIRM_GATED_TOOLS.has(name), `${name} is destructiveHint but not in CONFIRM_GATED_TOOLS`);
+      }
+    }
+    const handler = (server as any)._requestHandlers.get('tools/list');
+    const tools = (await handler({ method: 'tools/list' }, {})).tools as any[];
+    for (const tool of tools) {
+      if (tool.annotations?.destructiveHint) {
+        assert.ok(CONFIRM_GATED_TOOLS.has(tool.name), `advertised destructive tool ${tool.name} is not confirm-gated`);
+      }
+    }
+    // rsvp_event notifies other people, so it must not be advertised as non-destructive.
+    assert.equal(annotationsFor('rsvp_event').destructiveHint, true);
+  });
+
   it('classifies read-only, additive, and destructive tools correctly', () => {
     const byName = (name: string) => annotationsFor(name);
     assert.equal(byName('list_emails').readOnlyHint, true);
@@ -223,6 +240,15 @@ describe('tools/call confirmation gate', () => {
       ['delete_calendar_event', {}, /Confirmation required to delete this calendar event/],
       ['test_bulk_operations', { dryRun: false }, /Confirmation required to execute bulk operations/],
       ['save_attachment_to_webdav', { emailId: 'e1', attachmentId: 'a1', remotePath: 'x.txt', overwrite: true }, /Confirmation required to overwrite the remote WebDAV file/],
+      ['edit_draft', {}, /Confirmation required to edit this draft/],
+      ['update_contact', {}, /Confirmation required to overwrite this contact/],
+      ['update_calendar_event', {}, /Confirmation required to update this calendar event/],
+      ['move_email', {}, /Confirmation required to move this email/],
+      ['archive_email', {}, /Confirmation required to archive this email/],
+      ['remove_labels', {}, /Confirmation required to remove labels from this email/],
+      ['bulk_move', {}, /Confirmation required to move these emails/],
+      ['bulk_remove_labels', {}, /Confirmation required to remove labels from these emails/],
+      ['rsvp_event', {}, /Confirmation required to send this RSVP/],
     ];
     setEnv('true');
     try {
@@ -299,6 +325,34 @@ describe('tools/call confirmation gate', () => {
         () => call('delete_email', { confirm: 'true' }),
         (e: any) => e.code === ProtocolErrorCode.InvalidParams && /emailId is required/.test(e.message),
       );
+    } finally {
+      restore();
+    }
+  });
+
+  it('accepts confirm: true on the newly gated update/move/relabel/RSVP tools', async () => {
+    setEnv('true');
+    try {
+      const cases: Array<[string, RegExp]> = [
+        ['edit_draft', /emailId is required/],
+        ['update_contact', /contactId is required/],
+        ['update_calendar_event', /eventId is required/],
+        ['move_email', /emailId and targetMailboxId are required/],
+        ['archive_email', /emailId and targetMailboxId are required/],
+        ['remove_labels', /emailId is required/],
+        ['bulk_move', /emailIds array is required/],
+        ['bulk_remove_labels', /emailIds array is required/],
+        ['rsvp_event', /eventId is required/],
+      ];
+      for (const [name, pattern] of cases) {
+        // Confirm satisfied: validation proceeds past the gate to the ordinary
+        // parameter error (no network call is attempted).
+        await assert.rejects(
+          () => call(name, { confirm: true }),
+          (e: any) => e.code === ProtocolErrorCode.InvalidParams && pattern.test(e.message),
+          name,
+        );
+      }
     } finally {
       restore();
     }

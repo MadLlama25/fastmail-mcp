@@ -50,7 +50,7 @@ Requires Node.js >=22 (CI tests 22, 24, 26). No formatter is configured.
 
 - Classify every advertised tool in `src/tool-policy.ts` (`TOOL_ANNOTATIONS`); `src/tool-safety.test.ts` fails if any tool returned by `tools/list` is unclassified.
 - Add tool definitions and handlers in the appropriate `src/tools/*` module (`email-read.ts`, `email-write.ts`, `contacts.ts`, `calendar.ts`, or `system.ts`) and make sure `dispatchToolCall()` routes them.
-- For high-impact send/delete/overwrite tools, add the tool name to `CONFIRM_GATED_TOOLS` in `src/tool-policy.ts` (which auto-injects the `confirm` schema property) and call `requireConfirmation(...)` in the relevant `src/tools/*` handler before any side effects.
+- Every tool with `destructiveHint: true` (send, delete, overwrite/edit, move/archive, relabel, update, RSVP) must be listed in `CONFIRM_GATED_TOOLS` in `src/tool-policy.ts` (which auto-injects the `confirm` schema property) and call `requireConfirmation(...)` in the relevant `src/tools/*` handler before any side effects; `src/tool-safety.test.ts` enforces this invariant.
 - `tools/call` rejects any argument key absent from the tool's `inputSchema.properties` with `InvalidParams`.
 - Coerce lenient/stringified MCP client inputs with `src/coerce.ts` (`coerceRecipients`, `coerceStringArray`, `coerceStrictBool`); use fail-closed `coerceStrictBool` for side-effecting booleans.
 - Update `check_function_availability` in `src/tools/system.ts` when adding user-facing tools.
