@@ -1,0 +1,8 @@
+{
+  "name": "fastmail-mcp-release-tools",
+  "private": true,
+  "description": "Lockfile-pinned packaging CLI used by the release workflow (.github/workflows/build-mcpb.yml).",
+  "devDependencies": {
+    "@anthropic-ai/mcpb": "2.1.2"
+  }
+}

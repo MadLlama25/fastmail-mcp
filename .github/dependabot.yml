@@ -11,6 +11,18 @@ updates:
         patterns:
           - "*"
 
+  # Keep the release packer CLI current; it is pinned in its own lockfile under
+  # .github/mcpb-tool so its tree is integrity-checked separately from the package.
+  - package-ecosystem: npm
+    directory: "/.github/mcpb-tool"
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    groups:
+      packer:
+        patterns:
+          - "*"
+
   # Surface npm advisories on the production deps (currently @modelcontextprotocol/server and tsdav).
   - package-ecosystem: npm
     directory: "/"

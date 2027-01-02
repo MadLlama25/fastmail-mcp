@@ -1,7 +1,7 @@
 {
   "manifest_version": "0.4",
   "name": "fastmail-mcp",
-  "version": "1.19.0",
+  "version": "1.19.1",
   "description": "Unofficial MCP server for Fastmail API integration (not affiliated with or endorsed by Fastmail)",
   "author": {
     "name": "Jeremy Gill"
@@ -85,8 +85,8 @@
     "fastmail_require_confirm": {
       "title": "Require Confirmation for High-Impact Actions",
       "type": "boolean",
-      "description": "When enabled, destructive tools (send, delete, edit/overwrite, move, archive, relabel, update, RSVP) require confirm: true. Recommended when the assistant processes untrusted email. Off by default.",
-      "default": false,
+      "description": "When enabled, destructive tools (send, delete, edit/overwrite, move, archive, relabel, update, RSVP) require confirm: true. Recommended when the assistant processes untrusted email. On by default in the MCPB bundle.",
+      "default": true,
       "required": false
     },
     "fastmail_webdav_username": {
