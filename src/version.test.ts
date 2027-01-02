@@ -36,6 +36,11 @@ describe('version sync', () => {
     }
   });
 
+  it('MCPB manifest defaults the confirmation gate on', () => {
+    assert.equal(manifest.server.mcp_config.env.FASTMAIL_REQUIRE_CONFIRM, '${user_config.fastmail_require_confirm}');
+    assert.equal(manifest.user_config.fastmail_require_confirm.default, true);
+  });
+
   it('manifest exposes the automatic signature toggle', () => {
     assert.equal(manifest.server.mcp_config.env.FASTMAIL_AUTO_SIGNATURE, '${user_config.fastmail_auto_signature}');
     assert.equal(manifest.user_config.fastmail_auto_signature.type, 'boolean');

@@ -84,10 +84,10 @@ An **unofficial** Model Context Protocol (MCP) server that provides access to th
    # download_attachment savePaths are confined to this directory; set it to the root
    # you want attachments saved under to write there directly in one step.
    export FASTMAIL_DOWNLOAD_DIR="/path/to/your/downloads"
-   # Optional: require confirm: true on destructive tools (send, delete, overwrite,
-   # move/archive, relabel, update, RSVP). Off by default; strongly recommended when
-   # the assistant reads untrusted email. MCPB users can toggle "Require Confirmation"
-   # in settings.
+   # Require confirm: true on destructive tools (send, delete, overwrite,
+   # move/archive, relabel, update, RSVP). Strongly recommended when the assistant
+   # reads untrusted email. On by default for MCPB installs (toggle "Require
+   # Confirmation" in settings); off when unset for direct/clone runs.
    export FASTMAIL_REQUIRE_CONFIRM="true"
    # Optional: expose the developer-only test_bulk_operations tool. Hidden by default.
    # export FASTMAIL_ENABLE_TEST_TOOLS="true"
@@ -124,7 +124,8 @@ You can install this server as an MCP Bundle (MCPB) for Claude Desktop using the
 1. Build and pack:
    ```bash
    npm run build
-   npx @anthropic-ai/mcpb pack
+   npm ci --prefix .github/mcpb-tool --ignore-scripts
+   .github/mcpb-tool/node_modules/.bin/mcpb pack
    ```
    This produces `fastmail-mcp.mcpb` in the project root.
 
@@ -136,6 +137,7 @@ You can install this server as an MCP Bundle (MCPB) for Claude Desktop using the
      - Download Directory: leave blank for `~/Downloads/fastmail-mcp/`
      - CalDAV Username / Password / Display Name: optional — required for calendar tools (use an app-specific password; see [CalDAV Calendar Support](#caldav-calendar-support))
      - WebDAV URL / Username / Password: optional — required for `save_attachment_to_webdav` (see [WebDAV file storage](#webdav-file-storage-optional))
+     - Require Confirmation: on by default — destructive tools then need `confirm: true`
 
 3. Use any of the tools (e.g. `get_recent_emails`).
 
@@ -536,8 +538,9 @@ Defenses in this server:
 - **Tool annotations**: every tool declares MCP `annotations` (`readOnlyHint`,
   `destructiveHint`, `idempotentHint`, `openWorldHint`) so clients that honor them can
   gate or confirm risky calls.
-- **Opt-in confirmation gate**: set `FASTMAIL_REQUIRE_CONFIRM` to `1`, `true`, `yes`, or
-  `on` (MCPB users: toggle **Require Confirmation**). When enabled, the following tools
+- **Confirmation gate**: enabled by setting `FASTMAIL_REQUIRE_CONFIRM` to `1`, `true`,
+  `yes`, or `on` (MCPB users: **Require Confirmation**, on by default; unset means off
+  for direct/clone runs). When enabled, the following tools
   require `confirm: true`; missing, false, or ambiguous values are rejected with
   `InvalidParams` before any network call:
   - `send_email`, `send_draft`, `forward_email`, `reply_email` when it sends (`send: false` draft

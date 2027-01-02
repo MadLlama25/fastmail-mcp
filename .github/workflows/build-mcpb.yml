@@ -115,8 +115,14 @@ jobs:
       - name: Drop dev dependencies from the archive
         run: npm prune --omit=dev
 
+      # The packer lives in its own lockfile-pinned tree under .github/mcpb-tool
+      # (excluded from the .mcpb by .mcpbignore) so its exact dependency graph is
+      # integrity-checked by npm ci instead of resolved fresh via npx.
+      - name: Install lockfile-pinned packer
+        run: npm ci --prefix .github/mcpb-tool --ignore-scripts
+
       - name: Pack MCPB
-        run: npx --yes @anthropic-ai/mcpb@2.1.2 pack
+        run: .github/mcpb-tool/node_modules/.bin/mcpb pack
 
       - name: Compute version and rename artifact
         shell: bash

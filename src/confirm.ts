@@ -5,8 +5,8 @@ import { coerceStrictBool } from './coerce.js';
  * Opt-in confirmation gate for high-impact tools. When the operator sets
  * FASTMAIL_REQUIRE_CONFIRM (1/true/yes/on), callers must pass confirm: true
  * after verifying the target — a prompt-injected email cannot trigger a send,
- * delete, or overwrite with a forgotten flag. Off by default so existing
- * callers keep working unchanged.
+ * delete, or overwrite with a forgotten flag. Off when the variable is unset
+ * (direct/clone runs); the MCPB bundle ships the user-config default on.
  */
 export function confirmationRequired(env: NodeJS.ProcessEnv = process.env): boolean {
   const keys = [
