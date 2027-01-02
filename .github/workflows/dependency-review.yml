@@ -18,3 +18,8 @@ jobs:
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: high
+          # Gate merges on shipped (runtime) dependencies only. Development-only
+          # tooling — including the lockfile-pinned mcpb packer under
+          # .github/mcpb-tool — never ships in the .mcpb or the npm package, and
+          # is still surfaced by Dependabot advisories.
+          fail-on-scopes: runtime
