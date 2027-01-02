@@ -84,9 +84,10 @@ An **unofficial** Model Context Protocol (MCP) server that provides access to th
    # download_attachment savePaths are confined to this directory; set it to the root
    # you want attachments saved under to write there directly in one step.
    export FASTMAIL_DOWNLOAD_DIR="/path/to/your/downloads"
-   # Optional: require confirm: true on high-impact tools (sending, deleting, and
-   # overwrites). Off by default; strongly recommended when the assistant reads
-   # untrusted email. MCPB users can toggle "Require Confirmation" in settings.
+   # Optional: require confirm: true on destructive tools (send, delete, overwrite,
+   # move/archive, relabel, update, RSVP). Off by default; strongly recommended when
+   # the assistant reads untrusted email. MCPB users can toggle "Require Confirmation"
+   # in settings.
    export FASTMAIL_REQUIRE_CONFIRM="true"
    # Optional: expose the developer-only test_bulk_operations tool. Hidden by default.
    # export FASTMAIL_ENABLE_TEST_TOOLS="true"
@@ -529,7 +530,8 @@ For more detailed error information, check the console output when running the s
 
 Email, calendar, and contact content returned by this server is untrusted input. An
 assistant that reads a malicious message could be induced to call tools that send mail,
-delete data, or overwrite files. Defenses in this server:
+delete or overwrite data, move or relabel mail, or change contacts and calendar events.
+Defenses in this server:
 
 - **Tool annotations**: every tool declares MCP `annotations` (`readOnlyHint`,
   `destructiveHint`, `idempotentHint`, `openWorldHint`) so clients that honor them can
@@ -538,13 +540,17 @@ delete data, or overwrite files. Defenses in this server:
   `on` (MCPB users: toggle **Require Confirmation**). When enabled, the following tools
   require `confirm: true`; missing, false, or ambiguous values are rejected with
   `InvalidParams` before any network call:
-  - `send_email`, `send_draft`, `forward_email`, and `reply_email` when it sends (`send: false` draft
-    saves do not require it)
+  - `send_email`, `send_draft`, `forward_email`, `reply_email` when it sends (`send: false` draft
+    saves do not require it), and `rsvp_event`
+  - `edit_draft`
   - `delete_email`, `bulk_delete`, `delete_contact`, `delete_calendar_event`
+  - `move_email`, `archive_email`, `remove_labels`, `bulk_move`, `bulk_remove_labels`
+  - `update_contact`, `update_calendar_event`
   - `test_bulk_operations` when `dryRun: false`
   - `save_attachment_to_webdav` when `overwrite: true`
   - `download_attachment` when `savePath` names an existing entry in the download directory
   - Deleting a recurring calendar event still also requires `confirmRecurring: true`.
+  - Every tool advertised with `destructiveHint: true` is gated (enforced by a test).
 - **Metadata-only reads**: `list_emails_metadata`, `get_email_metadata`,
   `search_emails_metadata`, `advanced_search_metadata`, and `get_thread_metadata` return
   headers without bodies/previews when the workflow does not need content.

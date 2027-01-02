@@ -217,6 +217,7 @@ export async function handleContactTool(name: string, args: any, ctx: ToolContex
     }
 
     case 'update_contact': {
+      requireConfirmation(args?.confirm, 'overwrite this contact');
       const { contactId, name: contactName, emails, phones, addresses, notes, expectState } = args as any;
       if (!contactId) {
         throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'contactId is required');

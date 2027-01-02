@@ -275,6 +275,7 @@ export async function handleCalendarTool(name: string, args: any, ctx: ToolConte
     }
 
     case 'update_calendar_event': {
+      requireConfirmation(args?.confirm, 'update this calendar event');
       const { eventId, title, description, start, end, location, transparency, timeZone, participants, clearFields, confirmRecurring } = args as any;
       if (!eventId) {
         throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'eventId is required');
@@ -299,6 +300,7 @@ export async function handleCalendarTool(name: string, args: any, ctx: ToolConte
     }
 
     case 'rsvp_event': {
+      requireConfirmation(args?.confirm, 'send this RSVP');
       const { eventId, response, attendee } = args as any;
       if (!eventId) {
         throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'eventId is required');

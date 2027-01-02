@@ -866,6 +866,7 @@ export async function handleEmailWriteTool(name: string, args: any, ctx: ToolCon
     }
 
     case 'edit_draft': {
+      requireConfirmation(args?.confirm, 'edit this draft');
       const { emailId, from, subject, textBody, htmlBody, body, format } = args as any;
       const { to, cc, bcc, replyTo } = coerceRecipients(args as any);
       if (!emailId) {
@@ -964,6 +965,7 @@ export async function handleEmailWriteTool(name: string, args: any, ctx: ToolCon
     }
 
     case 'move_email': {
+      requireConfirmation(args?.confirm, 'move this email');
       const { emailId, targetMailboxId } = args as any;
       if (!emailId || !targetMailboxId) {
         throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'emailId and targetMailboxId are required');
@@ -973,6 +975,7 @@ export async function handleEmailWriteTool(name: string, args: any, ctx: ToolCon
     }
 
     case 'archive_email': {
+      requireConfirmation(args?.confirm, 'archive this email');
       const { emailId, targetMailboxId } = (args ?? {}) as any;
       if (!emailId || !targetMailboxId) {
         throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'emailId and targetMailboxId are required');
@@ -994,6 +997,7 @@ export async function handleEmailWriteTool(name: string, args: any, ctx: ToolCon
     }
 
     case 'remove_labels': {
+      requireConfirmation(args?.confirm, 'remove labels from this email');
       const { emailId, mailboxIds } = args as any;
       if (!emailId) {
         throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'emailId is required');
@@ -1026,6 +1030,7 @@ export async function handleEmailWriteTool(name: string, args: any, ctx: ToolCon
     }
 
     case 'bulk_move': {
+      requireConfirmation(args?.confirm, 'move these emails');
       const { emailIds, targetMailboxId } = args as any;
       if (!emailIds || !Array.isArray(emailIds) || emailIds.length === 0) {
         throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
@@ -1060,6 +1065,7 @@ export async function handleEmailWriteTool(name: string, args: any, ctx: ToolCon
     }
 
     case 'bulk_remove_labels': {
+      requireConfirmation(args?.confirm, 'remove labels from these emails');
       const { emailIds, mailboxIds } = args as any;
       if (!emailIds || !Array.isArray(emailIds) || emailIds.length === 0) {
         throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
